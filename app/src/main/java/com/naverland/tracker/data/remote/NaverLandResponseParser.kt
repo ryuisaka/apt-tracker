@@ -1,0 +1,474 @@
+package com.naverland.tracker.data.remote
+
+import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
+import com.naverland.tracker.data.remote.dto.RemoteArticleItem
+import com.naverland.tracker.data.remote.dto.RemoteComplexOverview
+import com.naverland.tracker.data.remote.dto.RemoteOfficialPriceItem
+import com.naverland.tracker.data.remote.dto.RemoteRealTransactionItem
+import com.naverland.tracker.data.remote.dto.SearchComplexItem
+import com.naverland.tracker.util.PriceParser
+import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * 네이버 부동산 JSON 응답 → DTO 변환만 담당하는 순수 함수 모음.
+ * 네트워크와 분리되어 있어 실제 응답 파일로 단위 테스트할 수 있습니다.
+ * 필수 구조가 없으면 빈 값으로 넘기지 않고 [NaverFetchException] 을 던집니다.
+ */
+object NaverLandResponseParser {
+
+    data class ArticlePage(
+        val articles: List<RemoteArticleItem>,
+        val hasMore: Boolean
+    )
+
+    data class DongRef(val dongNo: String, val dongName: String)
+
+    fun parseSearch(json: JSONObject): List<SearchComplexItem> {
+        val arr = json.optJSONArray("complexes") ?: return emptyList()
+        val results = mutableListOf<SearchComplexItem>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val complexNo = item.optString("complexNo").takeIf { it.isNotBlank() } ?: continue
+            if (results.any { it.complexNo == complexNo }) continue
+            results.add(
+                SearchComplexItem(
+                    complexNo = complexNo,
+                    complexName = item.optString("complexName", "단지 $complexNo"),
+                    cortarAddress = item.optString("cortarAddress", ""),
+                    realEstateTypeName = item.optString("realEstateTypeName", "아파트"),
+                    totalHouseholdCount = item.optInt("totalHouseholdCount", 0),
+                    totalDongCount = item.optInt("totalDongCount", 0),
+                    useApproveYmd = item.optString("useApproveYmd", ""),
+                    dealCount = item.optInt("dealCount", 0),
+                    leaseCount = item.optInt("leaseCount", 0),
+                    rentCount = item.optInt("rentCount", 0)
+                )
+            )
+        }
+        return results
+    }
+
+    fun parseOverview(complexNo: String, json: JSONObject): RemoteComplexOverview {
+        val complexName = json.optString("complexName")
+        if (json.has("error") || complexName.isBlank()) {
+            throw NaverFetchException(FetchFailureReason.NOT_FOUND, "단지번호 $complexNo")
+        }
+
+        val pyeongs = mutableListOf<ComplexPyeongInfo>()
+        val pyeongArr = json.optJSONArray("pyeongs")
+        if (pyeongArr != null) {
+            for (i in 0 until pyeongArr.length()) {
+                val pObj = pyeongArr.optJSONObject(i) ?: continue
+                val pyeongName = pObj.optString("pyeongName", "")
+                val supplyArea = pObj.optDouble("supplyAreaDouble", pObj.optDouble("supplyArea", 0.0))
+                val exclusiveArea = pObj.optDouble("exclusiveArea", supplyArea * 0.75)
+                pyeongs.add(
+                    ComplexPyeongInfo(
+                        areaNo = pObj.optString("pyeongNo", "${i + 1}"),
+                        areaName = if (pyeongName.isNotBlank()) "${pyeongName}㎡" else "${exclusiveArea.roundToInt()}㎡",
+                        supplyAreaDouble = supplyArea,
+                        exclusiveAreaDouble = exclusiveArea,
+                        pyeongText = "${(supplyArea / 3.3058).roundToInt()}평"
+                    )
+                )
+            }
+        }
+
+        return RemoteComplexOverview(
+            complexNo = complexNo,
+            complexName = complexName,
+            cortarAddress = json.optString("cortarAddress", ""),
+            realEstateTypeName = json.optString("realEstateTypeName", "아파트"),
+            totalHouseholdCount = json.optInt("totalHouseHoldCount", json.optInt("totalHouseholdCount", 0)),
+            totalDongCount = json.optInt("totalDongCount", 0),
+            useApproveYmd = json.optString("useApproveYmd", ""),
+            minSupplyArea = json.optDouble("minArea", 0.0),
+            maxSupplyArea = json.optDouble("maxArea", 0.0),
+            pyeongList = pyeongs
+        )
+    }
+
+    /** /api/complexes/{no} 응답에서 주소를 꺼냅니다. 없으면 빈 문자열. */
+    fun parseDetailAddress(json: JSONObject): String {
+        val detail = json.optJSONObject("complexDetail") ?: return ""
+        return detail.optString("address").ifBlank { detail.optString("roadAddress") }
+    }
+
+    fun parseArticlePage(json: JSONObject, overview: RemoteComplexOverview): ArticlePage {
+        val listArr = json.optJSONArray("articleList")
+            ?: throw NaverFetchException(FetchFailureReason.INVALID_RESPONSE, "매물 목록 없음")
+
+        val articles = mutableListOf<RemoteArticleItem>()
+        for (i in 0 until listArr.length()) {
+            val obj = listArr.optJSONObject(i) ?: continue
+            val articleNo = obj.optString("articleNo")
+            if (articleNo.isBlank()) continue
+
+            val tradeTypeCode = obj.optString("tradeTypeCode", "A1")
+            val tradeTypeName = obj.optString(
+                "tradeTypeName",
+                when (tradeTypeCode) {
+                    "A1" -> "매매"
+                    "B1" -> "전세"
+                    else -> "월세"
+                }
+            )
+            val areaNameRaw = obj.optString("areaName", "")
+            val supplyArea = obj.optDouble("area1", 0.0)
+            val exclusiveArea = obj.optDouble("area2", 0.0)
+
+            val matchedPyeong = overview.pyeongList.find {
+                it.areaName.removeSuffix("㎡") == areaNameRaw.removeSuffix("㎡")
+            } ?: overview.pyeongList.minByOrNull { abs(it.supplyAreaDouble - supplyArea) }
+
+            val dealOrWarrantPrc = obj.optString("dealOrWarrantPrc", "")
+            val rentPrc = obj.optString("rentPrc", "")
+
+            val tags = mutableListOf<String>()
+            val tagArr = obj.optJSONArray("tagList")
+            if (tagArr != null) {
+                for (t in 0 until tagArr.length()) {
+                    val tag = tagArr.optString(t)
+                    if (tag.isNotBlank()) tags.add(tag)
+                }
+            }
+
+            articles.add(
+                RemoteArticleItem(
+                    articleNo = articleNo,
+                    articleName = obj.optString("articleName", overview.complexName),
+                    tradeTypeCode = tradeTypeCode,
+                    tradeTypeName = tradeTypeName,
+                    areaNo = matchedPyeong?.areaNo ?: areaNameRaw.ifBlank { "1" },
+                    areaName = matchedPyeong?.areaName
+                        ?: if (areaNameRaw.isNotBlank()) "${areaNameRaw.removeSuffix("㎡")}㎡" else "${exclusiveArea.roundToInt()}㎡",
+                    supplyArea = supplyArea,
+                    exclusiveArea = exclusiveArea,
+                    buildingName = obj.optString("buildingName", ""),
+                    floorInfo = obj.optString("floorInfo", ""),
+                    direction = obj.optString("direction", ""),
+                    dealOrWarrantPrc = dealOrWarrantPrc,
+                    priceManwon = PriceParser.parseToManwon(dealOrWarrantPrc),
+                    rentPrc = rentPrc,
+                    rentPriceManwon = PriceParser.parseToManwon(rentPrc),
+                    articleConfirmYmd = obj.optString("articleConfirmYmd", ""),
+                    articleFeatureDesc = obj.optString("articleFeatureDesc", ""),
+                    tagList = tags,
+                    realtorName = obj.optString("realtorName", ""),
+                    sameAddrCnt = obj.optInt("sameAddrCnt", 1),
+                    sameAddrMaxPrc = obj.optString("sameAddrMaxPrc", dealOrWarrantPrc),
+                    sameAddrMinPrc = obj.optString("sameAddrMinPrc", dealOrWarrantPrc)
+                )
+            )
+        }
+
+        return ArticlePage(articles = articles, hasMore = json.optBoolean("isMoreData", false))
+    }
+
+    fun parseRealTransactions(
+        json: JSONObject,
+        pyeong: ComplexPyeongInfo,
+        tradeTypeCode: String,
+        tradeTypeName: String
+    ): List<RemoteRealTransactionItem> {
+        val monthArr = json.optJSONArray("realPriceOnMonthList") ?: return emptyList()
+        val result = mutableListOf<RemoteRealTransactionItem>()
+
+        for (m in 0 until monthArr.length()) {
+            val priceArr = monthArr.optJSONObject(m)?.optJSONArray("realPriceList") ?: continue
+            for (p in 0 until priceArr.length()) {
+                val pObj = priceArr.optJSONObject(p) ?: continue
+                // 취소된 거래 제외 (값이 "Y" 문자열 또는 true 로 올 수 있음)
+                val deleted = pObj.optString("deleteYn", "N")
+                if (deleted.equals("Y", ignoreCase = true) || deleted.equals("true", ignoreCase = true)) continue
+
+                // 날짜가 없는 항목은 임의 값으로 채우지 않고 버립니다.
+                val tradeYear = pObj.optInt("tradeYear", 0)
+                val tradeMonth = pObj.optInt("tradeMonth", 0)
+                val tradeDate = pObj.optInt("tradeDate", 0)
+                if (tradeYear <= 0 || tradeMonth <= 0 || tradeDate <= 0) continue
+
+                val dealPriceManwon = PriceParser.parseToManwon(
+                    pObj.optString("dealPrice").ifBlank { pObj.optString("leasePrice") }
+                )
+                val monthlyRentManwon = PriceParser.parseToManwon(pObj.optString("rentPrice"))
+                val floor = pObj.optString("floor", "")
+
+                result.add(
+                    RemoteRealTransactionItem(
+                        tradeTypeCode = tradeTypeCode,
+                        tradeTypeName = tradeTypeName,
+                        areaNo = pyeong.areaNo,
+                        areaName = pyeong.areaName,
+                        exclusiveArea = pyeong.exclusiveAreaDouble,
+                        buildingName = pObj.optString("buildingName", ""),
+                        tradeYear = tradeYear,
+                        tradeMonth = tradeMonth,
+                        tradeDate = tradeDate,
+                        dealPriceManwon = dealPriceManwon,
+                        monthlyRentManwon = monthlyRentManwon,
+                        formattedPrice = pObj.optString("formattedPrice")
+                            .ifBlank { PriceParser.formatManwon(dealPriceManwon) },
+                        floor = if (floor.isNotBlank()) "${floor}층" else "",
+                        // 응답의 tradeType 은 거래유형 코드(A1 등)라 화면 표시에 쓰지 않습니다.
+                        tradeTypeDetail = ""
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun parseDongList(json: JSONObject): List<DongRef> {
+        val arr = json.optJSONArray("buildingList")
+            ?: json.optJSONArray("dongList")
+            ?: return emptyList()
+        val result = mutableListOf<DongRef>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val dongNo = obj.optString("dongNo").trim()
+            if (dongNo.isBlank() || dongNo == "-1") continue
+            val rawName = obj.optString("bildName")
+                .ifBlank { obj.optString("buildName") }
+                .ifBlank { obj.optString("dongName") }
+                .trim()
+            val dongName = when {
+                rawName.isBlank() -> "${dongNo}동"
+                rawName.endsWith("동") -> rawName
+                else -> "${rawName}동"
+            }
+            result.add(DongRef(dongNo = dongNo, dongName = dongName))
+        }
+        return result.sortedWith(compareBy({ extractPrimaryNumber(it.dongName) }, { extractSecondaryNumber(it.dongName) }, { it.dongName }))
+    }
+
+    fun parseOfficialPrices(
+        json: JSONObject,
+        dongName: String,
+        overview: RemoteComplexOverview
+    ): List<RemoteOfficialPriceItem> {
+        val landPriceTotal = json.optJSONObject("landPriceTotal") ?: json
+        val floorsArr = landPriceTotal.optJSONArray("landPriceFloors")
+        if (floorsArr != null) {
+            val defaultYear = landPriceTotal.optInt("stdrYear", landPriceTotal.optInt("stdYear", 0))
+            val rawItems = mutableListOf<RemoteOfficialPriceItem>()
+
+            for (f in 0 until floorsArr.length()) {
+                val floorObj = floorsArr.optJSONObject(f) ?: continue
+                val pricesArr = floorObj.optJSONArray("landPrices") ?: continue
+                for (i in 0 until pricesArr.length()) {
+                    val item = pricesArr.optJSONObject(i) ?: continue
+                    val hoRaw = item.optString("hoNm")
+                        .ifBlank { item.optString("hoName") }
+                        .trim()
+                    if (hoRaw.isBlank()) continue
+
+                    val priceManwon = parseOfficialPriceToManwon(
+                        item.optString("price").ifBlank { item.optString("pubPrice") }
+                    )
+                    val baseYear = item.optInt("stdYear", item.optInt("stdrYear", defaultYear))
+                    if (priceManwon <= 0L || baseYear <= 0) continue
+
+                    val prevPriceManwon = parseOfficialPriceToManwon(item.optString("prevPrice"))
+                    val yoyRate = if (prevPriceManwon > 0L) {
+                        kotlin.math.round(((priceManwon - prevPriceManwon).toDouble() / prevPriceManwon.toDouble()) * 1000.0) / 10.0
+                    } else {
+                        0.0
+                    }
+
+                    val totalAreaRaw = item.optString("totalArea")
+                        .ifBlank { item.optString("pyeongName") }
+                        .trim()
+                    val pyeong = matchPyeongForArea(totalAreaRaw, overview)
+                    val areaLabel = pyeong?.areaName
+                        ?: if (totalAreaRaw.isNotBlank()) "${totalAreaRaw.removeSuffix("㎡")}㎡" else ""
+                    val hoName = if (hoRaw.endsWith("호")) hoRaw else "${hoRaw}호"
+
+                    rawItems.add(
+                        RemoteOfficialPriceItem(
+                            baseYear = baseYear,
+                            areaNo = pyeong?.areaNo ?: "",
+                            areaName = areaLabel,
+                            exclusiveArea = pyeong?.exclusiveAreaDouble
+                                ?: (totalAreaRaw.removeSuffix("㎡").toDoubleOrNull() ?: 0.0),
+                            dongName = dongName,
+                            hoName = hoName,
+                            officialPriceManwon = priceManwon,
+                            minOfficialPriceManwon = priceManwon,
+                            maxOfficialPriceManwon = priceManwon,
+                            formattedPrice = PriceParser.formatManwon(priceManwon),
+                            yoyChangeRate = yoyRate
+                        )
+                    )
+                }
+            }
+
+            if (rawItems.isEmpty()) return emptyList()
+
+            // 같은 동·연도·평형의 최저~최고 공시가격 범위를 계산해 채웁니다.
+            val boundsByGroup = rawItems.groupBy { "${it.baseYear}|${it.areaNo.ifBlank { it.areaName }}" }
+                .mapValues { (_, group) ->
+                    val minP = group.minOf { it.officialPriceManwon }
+                    val maxP = group.maxOf { it.officialPriceManwon }
+                    minP to maxP
+                }
+
+            return rawItems.map { item ->
+                val bounds = boundsByGroup["${item.baseYear}|${item.areaNo.ifBlank { item.areaName }}"]
+                if (bounds != null) {
+                    item.copy(
+                        minOfficialPriceManwon = bounds.first,
+                        maxOfficialPriceManwon = bounds.second
+                    )
+                } else {
+                    item
+                }
+            }.sortedWith(officialPriceItemComparator)
+        }
+
+        val arr = json.optJSONArray("pubPriceList") ?: return emptyList()
+        val result = mutableListOf<RemoteOfficialPriceItem>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val priceManwon = parseOfficialPriceToManwon(item.optString("pubPrice"))
+            val baseYear = item.optInt("baseYear", 0)
+            if (priceManwon <= 0L || baseYear <= 0) continue
+
+            val pyeongName = item.optString("pyeongName", "")
+            val pyeong = matchPyeongForArea(pyeongName, overview)
+            result.add(
+                RemoteOfficialPriceItem(
+                    baseYear = baseYear,
+                    areaNo = pyeong?.areaNo ?: "",
+                    areaName = pyeong?.areaName
+                        ?: if (pyeongName.isNotBlank()) "${pyeongName.removeSuffix("㎡")}㎡" else "",
+                    exclusiveArea = pyeong?.exclusiveAreaDouble ?: 0.0,
+                    dongName = dongName,
+                    hoName = item.optString("hoName", ""),
+                    officialPriceManwon = priceManwon,
+                    minOfficialPriceManwon = priceManwon,
+                    maxOfficialPriceManwon = priceManwon,
+                    formattedPrice = PriceParser.formatManwon(priceManwon),
+                    yoyChangeRate = 0.0
+                )
+            )
+        }
+        return result.sortedWith(officialPriceItemComparator)
+    }
+
+    private val numberGroupRegex = Regex("\\d+")
+
+    fun extractPrimaryNumber(text: String): Int =
+        numberGroupRegex.find(text)?.value?.toIntOrNull() ?: Int.MAX_VALUE
+
+    fun extractSecondaryNumber(text: String): Int =
+        numberGroupRegex.findAll(text).drop(1).firstOrNull()?.value?.toIntOrNull() ?: 0
+
+    private val officialPriceItemComparator = compareByDescending<RemoteOfficialPriceItem> { it.baseYear }
+        .thenBy { extractPrimaryNumber(it.dongName) }
+        .thenBy { extractSecondaryNumber(it.dongName) }
+        .thenBy { it.dongName }
+        .thenBy { extractPrimaryNumber(it.hoName) }
+        .thenBy { extractSecondaryNumber(it.hoName) }
+        .thenBy { it.hoName }
+
+    /**
+     * /api/complexes/{no}?sameAddressGroup=false 의 complexPyeongDetailList 내 landPriceMaxByPtp 에서
+     * 평형별 최고 공시가격을 추출합니다 (동별 호수 공시가격이 제공되지 않는 단지용 보조 경로).
+     */
+    fun parseDetailOfficialPrices(
+        json: JSONObject,
+        overview: RemoteComplexOverview
+    ): List<RemoteOfficialPriceItem> {
+        val arr = json.optJSONArray("complexPyeongDetailList") ?: return emptyList()
+        val result = mutableListOf<RemoteOfficialPriceItem>()
+        for (i in 0 until arr.length()) {
+            val pyeongObj = arr.optJSONObject(i) ?: continue
+            val maxByPtp = pyeongObj.optJSONObject("landPriceMaxByPtp") ?: continue
+            val priceManwon = parseOfficialPriceToManwon(maxByPtp.optString("maxPrice"))
+            val stdYmd = maxByPtp.optString("stdYmd", "").trim()
+            val baseYear = stdYmd.take(4).toIntOrNull()
+                ?: maxByPtp.optInt("stdYear", maxByPtp.optInt("stdrYear", 0))
+            if (priceManwon <= 0L || baseYear <= 0) continue
+
+            val pyeongNo = pyeongObj.optString("pyeongNo", "").trim()
+            val pyeongNameRaw = pyeongObj.optString("pyeongName", "").trim()
+            val pyeong = overview.pyeongList.find { it.areaNo == pyeongNo }
+                ?: matchPyeongForArea(pyeongNameRaw, overview)
+
+            val areaName = pyeong?.areaName
+                ?: if (pyeongNameRaw.isNotBlank()) "${pyeongNameRaw.removeSuffix("㎡")}㎡" else ""
+            val exclusiveArea = pyeong?.exclusiveAreaDouble
+                ?: pyeongObj.optDouble("exclusiveArea", 0.0)
+
+            result.add(
+                RemoteOfficialPriceItem(
+                    baseYear = baseYear,
+                    areaNo = pyeong?.areaNo ?: pyeongNo,
+                    areaName = areaName,
+                    exclusiveArea = exclusiveArea,
+                    dongName = "단지 전체",
+                    hoName = "최고가 기준",
+                    officialPriceManwon = priceManwon,
+                    minOfficialPriceManwon = priceManwon,
+                    maxOfficialPriceManwon = priceManwon,
+                    formattedPrice = PriceParser.formatManwon(priceManwon),
+                    yoyChangeRate = 0.0
+                )
+            )
+        }
+        return result
+    }
+
+    /**
+     * 네이버 공시가격 API(/buildings/landprice, landPriceMaxByPtp)는 원(Won) 단위 정수로 내려오므로
+     * 만원 단위로 변환합니다. 한글 금액 표기("5억 2,000" 등)나 만원 단위 숫자도 함께 처리합니다.
+     */
+    private fun parseOfficialPriceToManwon(raw: String): Long {
+        val cleaned = raw.trim().replace(",", "")
+        if (cleaned.isEmpty()) return 0L
+        val numeric = cleaned.toLongOrNull()
+        if (numeric != null) {
+            return when {
+                numeric <= 0L -> 0L
+                numeric >= 1_000_000L -> (numeric + 5_000L) / 10_000L
+                else -> numeric
+            }
+        }
+        return PriceParser.parseToManwon(raw)
+    }
+
+    private fun matchPyeongForArea(
+        rawArea: String,
+        overview: RemoteComplexOverview
+    ): ComplexPyeongInfo? {
+        val cleaned = rawArea.trim().removeSuffix("㎡").trim()
+        if (cleaned.isEmpty() || overview.pyeongList.isEmpty()) return null
+
+        overview.pyeongList.find {
+            it.areaName.removeSuffix("㎡").equals(cleaned, ignoreCase = true)
+        }?.let { return it }
+
+        val areaVal = cleaned.toDoubleOrNull()
+        if (areaVal != null && areaVal > 0.0) {
+            overview.pyeongList.minByOrNull { abs(it.supplyAreaDouble - areaVal) }
+                ?.takeIf { abs(it.supplyAreaDouble - areaVal) < 2.0 }
+                ?.let { return it }
+
+            overview.pyeongList.minByOrNull { abs(it.exclusiveAreaDouble - areaVal) }
+                ?.takeIf { abs(it.exclusiveAreaDouble - areaVal) < 2.0 }
+                ?.let { return it }
+        }
+
+        val numericPrefix = cleaned.takeWhile { it.isDigit() || it == '.' }
+        if (numericPrefix.isNotEmpty()) {
+            overview.pyeongList.find {
+                it.areaName.removeSuffix("㎡").takeWhile { c -> c.isDigit() || c == '.' } == numericPrefix
+            }?.let { return it }
+        }
+
+        return null
+    }
+}

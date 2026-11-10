@@ -1,0 +1,502 @@
+package com.naverland.tracker.data.repository
+
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.naverland.tracker.data.local.SyncPreferences
+import com.naverland.tracker.data.local.dao.ComplexDao
+import com.naverland.tracker.data.local.entity.ArticleSnapshotEntity
+import com.naverland.tracker.data.local.entity.ComplexEntity
+import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
+import com.naverland.tracker.data.local.entity.DailySnapshotEntity
+import com.naverland.tracker.data.local.entity.OfficialPriceEntity
+import com.naverland.tracker.data.local.entity.RealTransactionEntity
+import com.naverland.tracker.data.local.entity.SyncLogEntity
+import com.naverland.tracker.data.remote.FetchFailureReason
+import com.naverland.tracker.data.remote.NaverFetchException
+import com.naverland.tracker.data.remote.NaverLandRemoteDataSource
+import com.naverland.tracker.data.remote.dto.SearchComplexItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import com.naverland.tracker.util.CsvExporter
+import com.naverland.tracker.util.ListingAlert
+import com.naverland.tracker.util.ListingAlertEvaluator
+import com.naverland.tracker.util.ListingUnit
+import com.naverland.tracker.util.UnitHistoryBuilder
+import com.naverland.tracker.util.UnitHistoryPoint
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import java.time.ZonedDateTime
+
+class ComplexRepository(
+    private val complexDao: ComplexDao,
+    private val remoteDataSource: NaverLandRemoteDataSource,
+    private val syncPreferences: SyncPreferences
+) {
+    private val gson = Gson()
+
+    // 알람·WorkManager·수동 실행이 겹쳐도 동기화는 한 번에 하나만 실행합니다.
+    private val syncMutex = Mutex()
+
+    fun observeAllComplexes(): Flow<List<ComplexEntity>> = complexDao.observeAllComplexes()
+
+    fun observeComplex(complexNo: String): Flow<ComplexEntity?> = complexDao.observeComplex(complexNo)
+
+    fun observeDailySnapshots(complexNo: String, areaNo: String): Flow<List<DailySnapshotEntity>> =
+        complexDao.observeDailySnapshots(complexNo, areaNo)
+
+    fun observeAllAreaSnapshots(complexNo: String): Flow<List<DailySnapshotEntity>> =
+        complexDao.observeAllAreaSnapshots(complexNo)
+
+    fun observeLatestArticles(complexNo: String): Flow<List<ArticleSnapshotEntity>> =
+        complexDao.observeLatestArticles(complexNo)
+
+    fun observeAvailableArticleDates(complexNo: String): Flow<List<String>> =
+        complexDao.observeAvailableArticleDates(complexNo)
+
+    fun observeArticlesByDate(complexNo: String, date: String): Flow<List<ArticleSnapshotEntity>> =
+        complexDao.observeArticlesByDate(complexNo, date)
+
+    fun observeRealTransactions(complexNo: String): Flow<List<RealTransactionEntity>> =
+        complexDao.observeRealTransactions(complexNo)
+
+    fun observeOfficialPrices(complexNo: String): Flow<List<OfficialPriceEntity>> =
+        complexDao.observeOfficialPrices(complexNo)
+
+    fun observeSyncLogs(): Flow<List<SyncLogEntity>> = complexDao.observeSyncLogs()
+
+    fun parsePyeongList(pyeongListJson: String): List<ComplexPyeongInfo> {
+        return try {
+            val type = object : TypeToken<List<ComplexPyeongInfo>>() {}.type
+            gson.fromJson<List<ComplexPyeongInfo>>(pyeongListJson, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** @throws NaverFetchException 검색 요청 실패 시 */
+    suspend fun searchComplexes(keyword: String): List<SearchComplexItem> {
+        return remoteDataSource.searchComplexes(keyword)
+    }
+
+    /**
+     * 최초 실행 시 예시 단지(e편한세상구성역플랫폼시티, 162257)를 실제 수집으로 한 번 등록합니다.
+     * 수집에 실패하면(오프라인 등) 아무것도 만들지 않고 다음 실행 때 다시 시도합니다.
+     * 한 번 처리된 뒤에는 사용자가 단지를 모두 지워도 다시 추가하지 않습니다.
+     */
+    suspend fun ensureDefaultComplex() = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            if (syncPreferences.isDefaultComplexHandled) return@withLock
+            if (complexDao.getAllComplexes().isEmpty()) {
+                try {
+                    syncSingleComplexLocked(DEFAULT_COMPLEX_NO, TRIGGER_INITIAL)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // 오프라인이었다면 다음 실행 때 다시 시도. 그 밖의 실패(단지 없음·인증 실패 등)는
+                    // 반복해도 같은 결과이므로 앱을 켤 때마다 요청하지 않도록 한 번으로 끝냅니다.
+                    val reason = (e as? NaverFetchException)?.reason
+                    if (reason == FetchFailureReason.NETWORK) return@withLock
+                }
+            }
+            syncPreferences.isDefaultComplexHandled = true
+        }
+    }
+
+    suspend fun addAndSyncComplex(complexNo: String): Result<ComplexEntity> {
+        return try {
+            Result.success(syncSingleComplex(complexNo, TRIGGER_MANUAL_ADD))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteComplex(complexNo: String) = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            complexDao.deleteComplexAllData(complexNo)
+        }
+    }
+
+    /**
+     * 단지 하나를 지금 수집해 오늘자 스냅샷으로 저장합니다.
+     * @throws NaverFetchException 수집 실패 시. 이 경우 기존 기록은 전혀 변경되지 않습니다.
+     */
+    suspend fun syncSingleComplex(
+        complexNo: String,
+        triggerType: String = TRIGGER_MANUAL,
+        forceReference: Boolean = false
+    ): ComplexEntity = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            syncSingleComplexLocked(complexNo, triggerType, forceReference).complex
+        }
+    }
+
+    /** 저장까지 끝난 한 단지의 동기화 결과 */
+    private data class StoredSync(
+        val complex: ComplexEntity,
+        val articleEntities: List<ArticleSnapshotEntity>
+    )
+
+    private suspend fun syncSingleComplexLocked(
+        complexNo: String,
+        triggerType: String,
+        forceReference: Boolean = false
+    ): StoredSync {
+        val startedAt = System.currentTimeMillis()
+        val existing = complexDao.getComplex(complexNo)
+        val writesOwnLog = triggerType in SINGLE_SYNC_LOGGED_TRIGGERS
+
+        try {
+            val stored = fetchAndStore(complexNo, existing, startedAt, forceReference)
+            val updated = stored.complex
+            if (writesOwnLog) {
+                val count = updated.dealCount + updated.leaseCount + updated.rentCount
+                complexDao.insertSyncLog(
+                    SyncLogEntity(
+                        startedAt = startedAt,
+                        finishedAt = System.currentTimeMillis(),
+                        triggerType = triggerType,
+                        status = STATUS_SUCCESS,
+                        targetComplexCount = 1,
+                        syncedComplexCount = 1,
+                        totalArticlesFetched = count,
+                        message = "${updated.complexName}: 매매 ${updated.dealCount} · 전세 ${updated.leaseCount} · 월세 ${updated.rentCount}"
+                    )
+                )
+            }
+            return stored
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val reason = e.message ?: "알 수 없는 오류"
+            // 실패 시에는 상태 문구만 갱신하고 스냅샷·통계는 건드리지 않습니다.
+            if (existing != null) {
+                complexDao.updateSyncStatus(complexNo, "$SYNC_FAILED_PREFIX · $reason")
+            }
+            if (writesOwnLog) {
+                complexDao.insertSyncLog(
+                    SyncLogEntity(
+                        startedAt = startedAt,
+                        finishedAt = System.currentTimeMillis(),
+                        triggerType = triggerType,
+                        status = STATUS_FAILED,
+                        targetComplexCount = 1,
+                        syncedComplexCount = 0,
+                        totalArticlesFetched = 0,
+                        message = "${existing?.complexName ?: "단지 #$complexNo"}: $reason"
+                    )
+                )
+            }
+            throw e
+        }
+    }
+
+    private suspend fun fetchAndStore(
+        complexNo: String,
+        existing: ComplexEntity?,
+        startedAt: Long,
+        forceReference: Boolean
+    ): StoredSync {
+        val todayStr = LocalDate.now().toString() // YYYY-MM-DD
+
+        // 실거래가·공시가격은 요청 수가 많고 자주 바뀌지 않으므로 하루에 한 번 정도만 수집합니다.
+        // 단, 직전 부가 정보 수집에 실패했거나 0건이었던 항목이 있으면 다음 동기화 때 바로 다시 시도합니다.
+        val previousReferenceIncomplete = existing != null && (
+            existing.referenceSyncReport.isBlank() ||
+                existing.referenceSyncReport.contains("실패") ||
+                existing.referenceSyncReport.contains("0건")
+            )
+        val includeReference = forceReference || existing == null || previousReferenceIncomplete ||
+            startedAt - existing.lastReferenceSyncedAt >= REFERENCE_REFRESH_INTERVAL_MS
+
+        val bundle = remoteDataSource.fetchComplexBundle(complexNo, includeReference)
+        val overview = bundle.overview
+
+        val prevDate = complexDao.getPreviousArticleDate(complexNo, todayStr)
+        val previousActiveArticles = if (prevDate != null) {
+            complexDao.getActiveArticlesByDate(complexNo, prevDate)
+        } else {
+            emptyList()
+        }
+
+        // 어제까지 매물이 많던 단지가 갑자기 0건이면 실제 변화보다 차단·응답 이상일 가능성이 높습니다.
+        // 그대로 저장하면 전부 "종료"로 기록되므로 실패로 처리합니다.
+        if (bundle.articles.isEmpty() && previousActiveArticles.size >= SUSPICIOUS_EMPTY_THRESHOLD) {
+            throw NaverFetchException(
+                FetchFailureReason.INVALID_RESPONSE,
+                "매물 0건 응답 (직전 ${previousActiveArticles.size}건)"
+            )
+        }
+
+        val snapshot = SyncSnapshotBuilder.build(
+            complexNo = complexNo,
+            todayStr = todayStr,
+            pyeongList = overview.pyeongList,
+            remoteArticles = bundle.articles,
+            previousActiveArticles = previousActiveArticles,
+            recentRemovedPool = complexDao.getRecentRemovedArticles(complexNo, todayStr),
+            syncedAt = startedAt
+        )
+        val total = snapshot.total
+
+        // 수집에는 성공했지만 결과가 비어 있으면(응답 형식 변경 등) 기존 데이터를 지우지 않습니다.
+        val realTxEntities = bundle.realTransactions?.takeIf { it.isNotEmpty() }?.map { tx ->
+            RealTransactionEntity(
+                complexNo = complexNo,
+                tradeTypeCode = tx.tradeTypeCode,
+                tradeTypeName = tx.tradeTypeName,
+                areaNo = tx.areaNo,
+                areaName = tx.areaName,
+                exclusiveArea = tx.exclusiveArea,
+                buildingName = tx.buildingName,
+                tradeYear = tx.tradeYear,
+                tradeMonth = tx.tradeMonth,
+                tradeDate = tx.tradeDate,
+                formattedDate = String.format("%04d.%02d.%02d", tx.tradeYear, tx.tradeMonth, tx.tradeDate),
+                dealPriceManwon = tx.dealPriceManwon,
+                monthlyRentManwon = tx.monthlyRentManwon,
+                formattedPrice = tx.formattedPrice,
+                floor = tx.floor,
+                tradeTypeDetail = tx.tradeTypeDetail,
+                syncedAt = startedAt
+            )
+        }
+        val officialPriceEntities = bundle.officialPrices?.takeIf { it.isNotEmpty() }?.map { op ->
+            OfficialPriceEntity(
+                complexNo = complexNo,
+                baseYear = op.baseYear,
+                areaNo = op.areaNo,
+                areaName = op.areaName,
+                exclusiveArea = op.exclusiveArea,
+                dongName = op.dongName,
+                hoName = op.hoName,
+                officialPriceManwon = op.officialPriceManwon,
+                minOfficialPriceManwon = op.minOfficialPriceManwon,
+                maxOfficialPriceManwon = op.maxOfficialPriceManwon,
+                formattedPrice = op.formattedPrice,
+                yoyChangeRate = op.yoyChangeRate,
+                syncedAt = startedAt
+            )
+        }
+        val referenceFetched = bundle.realTransactions != null || bundle.officialPrices != null
+
+        val updatedComplex = ComplexEntity(
+            complexNo = complexNo,
+            complexName = overview.complexName,
+            cortarAddress = overview.cortarAddress,
+            realEstateTypeName = overview.realEstateTypeName,
+            totalHouseholdCount = overview.totalHouseholdCount,
+            totalDongCount = overview.totalDongCount,
+            useApproveYmd = overview.useApproveYmd,
+            minSupplyArea = overview.minSupplyArea,
+            maxSupplyArea = overview.maxSupplyArea,
+            pyeongListJson = gson.toJson(overview.pyeongList),
+            dealCount = total.dealCount,
+            leaseCount = total.leaseCount,
+            rentCount = total.rentCount,
+            dealMinPriceManwon = total.dealMinPriceManwon,
+            dealMaxPriceManwon = total.dealMaxPriceManwon,
+            leaseMinPriceManwon = total.leaseMinPriceManwon,
+            leaseMaxPriceManwon = total.leaseMaxPriceManwon,
+            rentMinDepositManwon = total.rentMinDepositManwon,
+            rentMinMonthlyManwon = total.rentMinMonthlyManwon,
+            lastSyncedAt = System.currentTimeMillis(),
+            lastSyncStatus = "수집 완료",
+            lastReferenceSyncedAt = if (referenceFetched) startedAt else existing?.lastReferenceSyncedAt ?: 0L,
+            referenceSyncReport = if (bundle.referenceReport.isNotEmpty()) {
+                bundle.referenceReport.joinToString("\n")
+            } else {
+                existing?.referenceSyncReport.orEmpty()
+            },
+            createdAt = existing?.createdAt ?: startedAt
+        )
+
+        complexDao.saveSyncResult(
+            complex = updatedComplex,
+            date = todayStr,
+            articles = snapshot.articleEntities,
+            dailySnapshots = snapshot.dailySnapshots,
+            realTransactions = realTxEntities,
+            officialPrices = officialPriceEntities
+        )
+        return StoredSync(updatedComplex, snapshot.articleEntities)
+    }
+
+    /** 자동 동기화가 "가장 최근에 실행됐어야 하는" 예정 시각 (오늘 예정 시각이 지났으면 오늘, 아니면 어제) */
+    private fun mostRecentScheduledTimeMillis(now: Long): Long {
+        val settings = syncPreferences.settingsFlow.value
+        var scheduled = ZonedDateTime.now()
+            .withHour(settings.syncHour.coerceIn(0, 23))
+            .withMinute(settings.syncMinute.coerceIn(0, 59))
+            .withSecond(0)
+            .withNano(0)
+        if (scheduled.toInstant().toEpochMilli() > now) {
+            scheduled = scheduled.minusDays(1)
+        }
+        return scheduled.toInstant().toEpochMilli()
+    }
+
+    /** 한 단지에서 알림 조건에 맞은 변동 목록 */
+    data class ComplexAlerts(
+        val complexNo: String,
+        val complexName: String,
+        val alerts: List<ListingAlert>
+    )
+
+    data class SyncRunResult(
+        val log: SyncLogEntity,
+        /** 이번 실행에서 새로 수집한 단지들의 변동 알림 (건너뛴 단지는 포함되지 않음) */
+        val alerts: List<ComplexAlerts>
+    )
+
+    /**
+     * 등록된 모든 관심 단지를 차례로 동기화합니다.
+     *
+     * 자동 실행(알람·WorkManager)의 중복 방지:
+     * - 가장 최근 예정 시각 이후에 이미 전체 동기화가 성공했다면 아무것도 하지 않고
+     *   status = SKIPPED 인 로그를 (저장하지 않고) 돌려줍니다.
+     * - 일부만 성공한 뒤의 재시도에서는 예정 시각 이후 이미 수집된 단지를 다시 요청하지 않습니다.
+     * 수동 실행은 항상 모든 단지를 다시 수집합니다.
+     */
+    suspend fun syncAllComplexes(triggerType: String): SyncRunResult = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val startedAt = System.currentTimeMillis()
+            val isAutomatic = triggerType !in MANUAL_TRIGGERS
+            val scheduledCutoff = mostRecentScheduledTimeMillis(startedAt)
+
+            if (isAutomatic && syncPreferences.lastFullSyncSucceededAt >= scheduledCutoff) {
+                return@withLock SyncRunResult(
+                    log = SyncLogEntity(
+                        startedAt = startedAt,
+                        finishedAt = startedAt,
+                        triggerType = triggerType,
+                        status = STATUS_SKIPPED,
+                        targetComplexCount = 0,
+                        syncedComplexCount = 0,
+                        totalArticlesFetched = 0,
+                        message = "예정 시각 이후 이미 동기화되어 건너뜀"
+                    ),
+                    alerts = emptyList()
+                )
+            }
+
+            val complexes = complexDao.getAllComplexes()
+            val alertSettings = syncPreferences.alertSettingsFlow.value
+            var successCount = 0
+            var totalListings = 0
+            var requestedCount = 0
+            val failures = mutableListOf<String>()
+            val alerts = mutableListOf<ComplexAlerts>()
+
+            for ((index, complex) in complexes.withIndex()) {
+                val alreadyDone = isAutomatic &&
+                    complex.lastSyncedAt >= scheduledCutoff &&
+                    !complex.lastSyncStatus.startsWith(SYNC_FAILED_PREFIX)
+                if (alreadyDone) {
+                    successCount++
+                    totalListings += complex.dealCount + complex.leaseCount + complex.rentCount
+                    continue
+                }
+
+                if (requestedCount > 0) delay(BETWEEN_COMPLEX_DELAY_MS)
+                requestedCount++
+                try {
+                    val stored = syncSingleComplexLocked(complex.complexNo, TRIGGER_BATCH_CHILD)
+                    val updated = stored.complex
+                    successCount++
+                    totalListings += updated.dealCount + updated.leaseCount + updated.rentCount
+
+                    val complexAlerts = ListingAlertEvaluator.evaluate(
+                        ListingUnit.fromArticles(stored.articleEntities),
+                        alertSettings
+                    )
+                    if (complexAlerts.isNotEmpty()) {
+                        alerts.add(ComplexAlerts(updated.complexNo, updated.complexName, complexAlerts))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failures.add("${complex.complexName}: ${e.message ?: "알 수 없는 오류"}")
+                    // 네트워크 단절·요청 제한이면 나머지 단지도 실패할 것이므로 더 요청하지 않습니다.
+                    val reason = (e as? NaverFetchException)?.reason
+                    if (reason == FetchFailureReason.NETWORK || reason == FetchFailureReason.RATE_LIMITED) {
+                        val skipped = complexes.size - index - 1
+                        if (skipped > 0) failures.add("나머지 ${skipped}개 단지는 시도하지 않음")
+                        break
+                    }
+                }
+            }
+
+            val status = when {
+                complexes.isEmpty() || successCount == complexes.size -> STATUS_SUCCESS
+                successCount > 0 -> STATUS_PARTIAL
+                else -> STATUS_FAILED
+            }
+            val message = when {
+                complexes.isEmpty() -> "동기화할 관심 단지가 없습니다."
+                status == STATUS_SUCCESS -> "${successCount}개 단지 · 매물 ${totalListings}건 동기화 완료"
+                else -> "성공 $successCount · 실패 ${complexes.size - successCount}\n" + failures.joinToString("\n")
+            }
+
+            if (status == STATUS_SUCCESS) {
+                syncPreferences.lastFullSyncSucceededAt = System.currentTimeMillis()
+            }
+
+            val log = SyncLogEntity(
+                startedAt = startedAt,
+                finishedAt = System.currentTimeMillis(),
+                triggerType = triggerType,
+                status = status,
+                targetComplexCount = complexes.size,
+                syncedComplexCount = successCount,
+                totalArticlesFetched = totalListings,
+                message = message
+            )
+            complexDao.insertSyncLog(log)
+            SyncRunResult(log = log, alerts = alerts)
+        }
+    }
+
+    // --- 세대별 호가 이력 · 내보내기 ---
+
+    fun observeUnitHistory(complexNo: String, unitId: String): Flow<List<UnitHistoryPoint>> =
+        complexDao.observeUnitHistory(complexNo, unitId).map { UnitHistoryBuilder.build(it) }
+
+    suspend fun buildDailySnapshotsCsv(complexNo: String): String = withContext(Dispatchers.IO) {
+        CsvExporter.dailySnapshotsCsv(complexDao.getAllDailySnapshots(complexNo))
+    }
+
+    suspend fun buildArticleSnapshotsCsv(complexNo: String): String = withContext(Dispatchers.IO) {
+        CsvExporter.articleSnapshotsCsv(complexDao.getAllArticleSnapshots(complexNo))
+    }
+
+    companion object {
+        const val DEFAULT_COMPLEX_NO = "162257"
+
+        const val TRIGGER_MANUAL = "MANUAL"
+        const val TRIGGER_MANUAL_ADD = "MANUAL_ADD"
+        const val TRIGGER_INITIAL = "INITIAL"
+        const val TRIGGER_SCHEDULED_ALARM = "SCHEDULED_ALARM"
+        const val TRIGGER_WORK_MANAGER = "WORK_MANAGER"
+        private const val TRIGGER_BATCH_CHILD = "BATCH_CHILD"
+
+        const val STATUS_SUCCESS = "SUCCESS"
+        const val STATUS_PARTIAL = "PARTIAL"
+        const val STATUS_FAILED = "FAILED"
+        const val STATUS_SKIPPED = "SKIPPED"
+
+        private val MANUAL_TRIGGERS = setOf(TRIGGER_MANUAL, TRIGGER_MANUAL_ADD)
+        private val SINGLE_SYNC_LOGGED_TRIGGERS = setOf(TRIGGER_MANUAL, TRIGGER_MANUAL_ADD, TRIGGER_INITIAL)
+
+        private const val REFERENCE_REFRESH_INTERVAL_MS = 20L * 60 * 60 * 1000
+        private const val SYNC_FAILED_PREFIX = "수집 실패"
+        private const val BETWEEN_COMPLEX_DELAY_MS = 1_000L
+        private const val SUSPICIOUS_EMPTY_THRESHOLD = 10
+    }
+}

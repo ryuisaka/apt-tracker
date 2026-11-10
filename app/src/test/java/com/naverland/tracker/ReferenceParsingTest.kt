@@ -1,0 +1,183 @@
+package com.naverland.tracker
+
+import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
+import com.naverland.tracker.data.remote.JsonShape
+import com.naverland.tracker.data.remote.NaverLandResponseParser
+import com.naverland.tracker.data.remote.dto.RemoteComplexOverview
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 실거래가·공시가격 응답 해석과 응답 구조 요약 검증.
+ */
+class ReferenceParsingTest {
+
+    private val pyeong = ComplexPyeongInfo("1", "84A㎡", 112.0, 84.9, "34평")
+    private val overview = RemoteComplexOverview(
+        complexNo = "162257",
+        complexName = "테스트단지",
+        cortarAddress = "경기도 용인시",
+        realEstateTypeName = "아파트",
+        totalHouseholdCount = 1000,
+        totalDongCount = 10,
+        useApproveYmd = "20230101",
+        minSupplyArea = 84.0,
+        maxSupplyArea = 112.0,
+        pyeongList = listOf(pyeong)
+    )
+
+    @Test
+    fun realTransactions_parsesRowsAndSkipsCancelledOrUndated() {
+        val json = JSONObject(
+            """
+            {
+              "realPriceOnMonthList": [
+                {
+                  "tradeBaseYear": "2026",
+                  "realPriceList": [
+                    {"tradeYear":"2026","tradeMonth":10,"tradeDate":"27","dealPrice":120500,"floor":16,"deleteYn":"N","formattedPrice":"12억 500"},
+                    {"tradeYear":"2026","tradeMonth":10,"tradeDate":"20","dealPrice":119000,"floor":9,"deleteYn":"Y"},
+                    {"tradeYear":"2026","tradeMonth":10,"dealPrice":118000,"floor":3}
+                  ]
+                }
+              ],
+              "addedRowCount": 3,
+              "totalRowCount": 3
+            }
+            """.trimIndent()
+        )
+
+        val rows = NaverLandResponseParser.parseRealTransactions(json, pyeong, "A1", "매매")
+
+        assertEquals("취소 거래와 날짜 없는 거래는 제외", 1, rows.size)
+        val row = rows.single()
+        assertEquals(2026, row.tradeYear)
+        assertEquals(10, row.tradeMonth)
+        assertEquals(27, row.tradeDate)
+        assertEquals(120500L, row.dealPriceManwon)
+        assertEquals("12억 500", row.formattedPrice)
+        assertEquals("16층", row.floor)
+        assertEquals("1", row.areaNo)
+    }
+
+    @Test
+    fun realTransactions_unexpectedShape_returnsEmptyAndShapeExplainsWhy() {
+        val json = JSONObject("""{"chartData":{"xAxis":[1,2],"series":[{"name":"매매"}]},"isMore":false}""")
+
+        assertTrue(NaverLandResponseParser.parseRealTransactions(json, pyeong, "A1", "매매").isEmpty())
+
+        val shape = JsonShape.describe(json)
+        assertTrue(shape, shape.contains("chartData:{xAxis:[값],series:[{name}]}"))
+        assertTrue(shape.contains("isMore"))
+        assertFalse("값은 노출하지 않음", shape.contains("매매"))
+    }
+
+    @Test
+    fun buildingList_and_landPrice_parsesActualNaverFormat() {
+        val dongListJson = JSONObject(
+            """
+            {
+              "defaultDongNo": "1",
+              "buildingList": [
+                {"dongNo": "-1", "bildName": null},
+                {"dongNo": "10", "bildName": "110"},
+                {"dongNo": "1", "bildName": "101"},
+                {"dongNo": "2", "bildName": "102동"}
+              ]
+            }
+            """.trimIndent()
+        )
+        val dongs = NaverLandResponseParser.parseDongList(dongListJson)
+        assertEquals(3, dongs.size)
+        assertEquals("1", dongs[0].dongNo)
+        assertEquals("101동", dongs[0].dongName)
+        assertEquals("102동", dongs[1].dongName)
+        assertEquals("110동", dongs[2].dongName)
+
+        val landPriceJson = JSONObject(
+            """
+            {
+              "dongNo": "1",
+              "landPriceTotal": {
+                "stdrYear": 2026,
+                "landPriceFloors": [
+                  {
+                    "floor": 10,
+                    "landPrices": [
+                      {"hoNm": "1001", "hoFloor": 10, "price": 750000000, "prevPrice": 700000000, "stdYear": 2026, "totalArea": "112.0"}
+                    ]
+                  },
+                  {
+                    "floor": 1,
+                    "landPrices": [
+                      {"pilotiYn": "Y"},
+                      {"hoNm": "201", "hoFloor": 2, "price": 734400000, "prevPrice": 680000000, "stdYear": 2026, "totalArea": "112.0"},
+                      {"hoNm": "101", "hoFloor": 1, "price": "700000000", "prevPrice": "680000000", "stdYear": 2026, "totalArea": "112.0"}
+                    ]
+                  }
+                ]
+              },
+              "landPriceColorSummary": {
+                "colorCount": 2,
+                "minLandPrice": 700000000,
+                "maxLandPrice": 750000000
+              }
+            }
+            """.trimIndent()
+        )
+
+        val prices = NaverLandResponseParser.parseOfficialPrices(landPriceJson, "101동", overview)
+        assertEquals(3, prices.size)
+        assertEquals(listOf("101호", "201호", "1001호"), prices.map { it.hoName })
+
+        val first = prices[0]
+        assertEquals(2026, first.baseYear)
+        assertEquals("1", first.areaNo)
+        assertEquals("84A㎡", first.areaName)
+        assertEquals("101동", first.dongName)
+        assertEquals("101호", first.hoName)
+        assertEquals(70000L, first.officialPriceManwon)
+        assertEquals(70000L, first.minOfficialPriceManwon)
+        assertEquals(75000L, first.maxOfficialPriceManwon)
+        assertEquals("7억", first.formattedPrice)
+        assertEquals(2.9, first.yoyChangeRate, 0.01)
+
+        val second = prices[1]
+        assertEquals("201호", second.hoName)
+        assertEquals(73440L, second.officialPriceManwon)
+        assertEquals(8.0, second.yoyChangeRate, 0.01)
+    }
+
+    @Test
+    fun detailOfficialPrices_parsesLandPriceMaxByPtpFallback() {
+        val detailJson = JSONObject(
+            """
+            {
+              "complexPyeongDetailList": [
+                {
+                  "pyeongNo": "1",
+                  "pyeongName": "84A",
+                  "exclusiveArea": "84.9",
+                  "landPriceMaxByPtp": {
+                    "maxPrice": "750000000",
+                    "stdYmd": "20260101"
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val prices = NaverLandResponseParser.parseDetailOfficialPrices(detailJson, overview)
+        assertEquals(1, prices.size)
+        val item = prices.single()
+        assertEquals(2026, item.baseYear)
+        assertEquals("1", item.areaNo)
+        assertEquals("84A㎡", item.areaName)
+        assertEquals(75000L, item.officialPriceManwon)
+        assertEquals("7억 5,000", item.formattedPrice)
+    }
+}

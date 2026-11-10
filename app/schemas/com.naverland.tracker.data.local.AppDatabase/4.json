@@ -1,0 +1,913 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 4,
+    "identityHash": "910eb4b17b5fb904dd3f8c75b7153cd7",
+    "entities": [
+      {
+        "tableName": "complexes",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`complexNo` TEXT NOT NULL, `complexName` TEXT NOT NULL, `cortarAddress` TEXT NOT NULL, `realEstateTypeName` TEXT NOT NULL, `totalHouseholdCount` INTEGER NOT NULL, `totalDongCount` INTEGER NOT NULL, `useApproveYmd` TEXT NOT NULL, `minSupplyArea` REAL NOT NULL, `maxSupplyArea` REAL NOT NULL, `pyeongListJson` TEXT NOT NULL, `dealCount` INTEGER NOT NULL, `leaseCount` INTEGER NOT NULL, `rentCount` INTEGER NOT NULL, `dealMinPriceManwon` INTEGER NOT NULL, `dealMaxPriceManwon` INTEGER NOT NULL, `leaseMinPriceManwon` INTEGER NOT NULL, `leaseMaxPriceManwon` INTEGER NOT NULL, `rentMinDepositManwon` INTEGER NOT NULL, `rentMinMonthlyManwon` INTEGER NOT NULL, `lastSyncedAt` INTEGER NOT NULL, `lastSyncStatus` TEXT NOT NULL, `lastReferenceSyncedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`complexNo`))",
+        "fields": [
+          {
+            "fieldPath": "complexNo",
+            "columnName": "complexNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "complexName",
+            "columnName": "complexName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cortarAddress",
+            "columnName": "cortarAddress",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "realEstateTypeName",
+            "columnName": "realEstateTypeName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalHouseholdCount",
+            "columnName": "totalHouseholdCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalDongCount",
+            "columnName": "totalDongCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "useApproveYmd",
+            "columnName": "useApproveYmd",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minSupplyArea",
+            "columnName": "minSupplyArea",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "maxSupplyArea",
+            "columnName": "maxSupplyArea",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pyeongListJson",
+            "columnName": "pyeongListJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dealCount",
+            "columnName": "dealCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "leaseCount",
+            "columnName": "leaseCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rentCount",
+            "columnName": "rentCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dealMinPriceManwon",
+            "columnName": "dealMinPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dealMaxPriceManwon",
+            "columnName": "dealMaxPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "leaseMinPriceManwon",
+            "columnName": "leaseMinPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "leaseMaxPriceManwon",
+            "columnName": "leaseMaxPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rentMinDepositManwon",
+            "columnName": "rentMinDepositManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rentMinMonthlyManwon",
+            "columnName": "rentMinMonthlyManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "lastSyncedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSyncStatus",
+            "columnName": "lastSyncStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastReferenceSyncedAt",
+            "columnName": "lastReferenceSyncedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "createdAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "complexNo"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "daily_snapshots",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `complexNo` TEXT NOT NULL, `date` TEXT NOT NULL, `areaNo` TEXT NOT NULL, `areaName` TEXT NOT NULL, `dealCount` INTEGER NOT NULL, `leaseCount` INTEGER NOT NULL, `rentCount` INTEGER NOT NULL, `totalAdCount` INTEGER NOT NULL, `dealMinPriceManwon` INTEGER NOT NULL, `dealMaxPriceManwon` INTEGER NOT NULL, `dealAvgPriceManwon` INTEGER NOT NULL, `leaseMinPriceManwon` INTEGER NOT NULL, `leaseMaxPriceManwon` INTEGER NOT NULL, `leaseAvgPriceManwon` INTEGER NOT NULL, `rentMinDepositManwon` INTEGER NOT NULL, `rentMinMonthlyManwon` INTEGER NOT NULL, `newArticleCount` INTEGER NOT NULL, `relistedArticleCount` INTEGER NOT NULL, `removedArticleCount` INTEGER NOT NULL, `priceChangedCount` INTEGER NOT NULL, `syncedAt` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "complexNo",
+            "columnName": "complexNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "date",
+            "columnName": "date",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "areaNo",
+            "columnName": "areaNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "areaName",
+            "columnName": "areaName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dealCount",
+            "columnName": "dealCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "leaseCount",
+            "columnName": "leaseCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rentCount",
+            "columnName": "rentCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalAdCount",
+            "columnName": "totalAdCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dealMinPriceManwon",
+            "columnName": "dealMinPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dealMaxPriceManwon",
+            "columnName": "dealMaxPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dealAvgPriceManwon",
+            "columnName": "dealAvgPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "leaseMinPriceManwon",
+            "columnName": "leaseMinPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "leaseMaxPriceManwon",
+            "columnName": "leaseMaxPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "leaseAvgPriceManwon",
+            "columnName": "leaseAvgPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rentMinDepositManwon",
+            "columnName": "rentMinDepositManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rentMinMonthlyManwon",
+            "columnName": "rentMinMonthlyManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "newArticleCount",
+            "columnName": "newArticleCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relistedArticleCount",
+            "columnName": "relistedArticleCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "removedArticleCount",
+            "columnName": "removedArticleCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "priceChangedCount",
+            "columnName": "priceChangedCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncedAt",
+            "columnName": "syncedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_daily_snapshots_complexNo_date_areaNo",
+            "unique": true,
+            "columnNames": [
+              "complexNo",
+              "date",
+              "areaNo"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_daily_snapshots_complexNo_date_areaNo` ON `${TABLE_NAME}` (`complexNo`, `date`, `areaNo`)"
+          },
+          {
+            "name": "index_daily_snapshots_complexNo_areaNo",
+            "unique": false,
+            "columnNames": [
+              "complexNo",
+              "areaNo"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_daily_snapshots_complexNo_areaNo` ON `${TABLE_NAME}` (`complexNo`, `areaNo`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "article_snapshots",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `complexNo` TEXT NOT NULL, `date` TEXT NOT NULL, `articleNo` TEXT NOT NULL, `propertyUid` TEXT NOT NULL, `unitId` TEXT NOT NULL, `previousArticleNo` TEXT NOT NULL, `relistCount` INTEGER NOT NULL, `isExactFloor` INTEGER NOT NULL, `floorClusterLabel` TEXT NOT NULL, `articleName` TEXT NOT NULL, `tradeTypeCode` TEXT NOT NULL, `tradeTypeName` TEXT NOT NULL, `areaNo` TEXT NOT NULL, `areaName` TEXT NOT NULL, `supplyArea` REAL NOT NULL, `exclusiveArea` REAL NOT NULL, `buildingName` TEXT NOT NULL, `floorInfo` TEXT NOT NULL, `direction` TEXT NOT NULL, `dealOrWarrantPrc` TEXT NOT NULL, `priceManwon` INTEGER NOT NULL, `rentPrc` TEXT NOT NULL, `rentPriceManwon` INTEGER NOT NULL, `articleConfirmYmd` TEXT NOT NULL, `articleFeatureDesc` TEXT NOT NULL, `tagListText` TEXT NOT NULL, `realtorName` TEXT NOT NULL, `sameAddrCnt` INTEGER NOT NULL, `sameAddrMaxPrc` TEXT NOT NULL, `sameAddrMinPrc` TEXT NOT NULL, `changeStatus` TEXT NOT NULL, `previousPriceManwon` INTEGER NOT NULL, `priceDiffManwon` INTEGER NOT NULL, `syncedAt` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "complexNo",
+            "columnName": "complexNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "date",
+            "columnName": "date",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "articleNo",
+            "columnName": "articleNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "propertyUid",
+            "columnName": "propertyUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unitId",
+            "columnName": "unitId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "previousArticleNo",
+            "columnName": "previousArticleNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relistCount",
+            "columnName": "relistCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isExactFloor",
+            "columnName": "isExactFloor",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "floorClusterLabel",
+            "columnName": "floorClusterLabel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "articleName",
+            "columnName": "articleName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeTypeCode",
+            "columnName": "tradeTypeCode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeTypeName",
+            "columnName": "tradeTypeName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "areaNo",
+            "columnName": "areaNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "areaName",
+            "columnName": "areaName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "supplyArea",
+            "columnName": "supplyArea",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "exclusiveArea",
+            "columnName": "exclusiveArea",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "buildingName",
+            "columnName": "buildingName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "floorInfo",
+            "columnName": "floorInfo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dealOrWarrantPrc",
+            "columnName": "dealOrWarrantPrc",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "priceManwon",
+            "columnName": "priceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rentPrc",
+            "columnName": "rentPrc",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rentPriceManwon",
+            "columnName": "rentPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "articleConfirmYmd",
+            "columnName": "articleConfirmYmd",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "articleFeatureDesc",
+            "columnName": "articleFeatureDesc",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tagListText",
+            "columnName": "tagListText",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "realtorName",
+            "columnName": "realtorName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sameAddrCnt",
+            "columnName": "sameAddrCnt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sameAddrMaxPrc",
+            "columnName": "sameAddrMaxPrc",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sameAddrMinPrc",
+            "columnName": "sameAddrMinPrc",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "changeStatus",
+            "columnName": "changeStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "previousPriceManwon",
+            "columnName": "previousPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "priceDiffManwon",
+            "columnName": "priceDiffManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncedAt",
+            "columnName": "syncedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_article_snapshots_complexNo_date_articleNo",
+            "unique": true,
+            "columnNames": [
+              "complexNo",
+              "date",
+              "articleNo"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_article_snapshots_complexNo_date_articleNo` ON `${TABLE_NAME}` (`complexNo`, `date`, `articleNo`)"
+          },
+          {
+            "name": "index_article_snapshots_complexNo_date_tradeTypeCode",
+            "unique": false,
+            "columnNames": [
+              "complexNo",
+              "date",
+              "tradeTypeCode"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_article_snapshots_complexNo_date_tradeTypeCode` ON `${TABLE_NAME}` (`complexNo`, `date`, `tradeTypeCode`)"
+          },
+          {
+            "name": "index_article_snapshots_complexNo_propertyUid",
+            "unique": false,
+            "columnNames": [
+              "complexNo",
+              "propertyUid"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_article_snapshots_complexNo_propertyUid` ON `${TABLE_NAME}` (`complexNo`, `propertyUid`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "real_transactions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `complexNo` TEXT NOT NULL, `tradeTypeCode` TEXT NOT NULL, `tradeTypeName` TEXT NOT NULL, `areaNo` TEXT NOT NULL, `areaName` TEXT NOT NULL, `exclusiveArea` REAL NOT NULL, `buildingName` TEXT NOT NULL, `tradeYear` INTEGER NOT NULL, `tradeMonth` INTEGER NOT NULL, `tradeDate` INTEGER NOT NULL, `formattedDate` TEXT NOT NULL, `dealPriceManwon` INTEGER NOT NULL, `monthlyRentManwon` INTEGER NOT NULL, `formattedPrice` TEXT NOT NULL, `floor` TEXT NOT NULL, `tradeTypeDetail` TEXT NOT NULL, `syncedAt` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "complexNo",
+            "columnName": "complexNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeTypeCode",
+            "columnName": "tradeTypeCode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeTypeName",
+            "columnName": "tradeTypeName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "areaNo",
+            "columnName": "areaNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "areaName",
+            "columnName": "areaName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "exclusiveArea",
+            "columnName": "exclusiveArea",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "buildingName",
+            "columnName": "buildingName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeYear",
+            "columnName": "tradeYear",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeMonth",
+            "columnName": "tradeMonth",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeDate",
+            "columnName": "tradeDate",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "formattedDate",
+            "columnName": "formattedDate",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dealPriceManwon",
+            "columnName": "dealPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "monthlyRentManwon",
+            "columnName": "monthlyRentManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "formattedPrice",
+            "columnName": "formattedPrice",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "floor",
+            "columnName": "floor",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeTypeDetail",
+            "columnName": "tradeTypeDetail",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncedAt",
+            "columnName": "syncedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_real_transactions_complexNo_tradeTypeCode_areaNo",
+            "unique": false,
+            "columnNames": [
+              "complexNo",
+              "tradeTypeCode",
+              "areaNo"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_real_transactions_complexNo_tradeTypeCode_areaNo` ON `${TABLE_NAME}` (`complexNo`, `tradeTypeCode`, `areaNo`)"
+          },
+          {
+            "name": "index_real_transactions_complexNo_buildingName",
+            "unique": false,
+            "columnNames": [
+              "complexNo",
+              "buildingName"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_real_transactions_complexNo_buildingName` ON `${TABLE_NAME}` (`complexNo`, `buildingName`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "official_prices",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `complexNo` TEXT NOT NULL, `baseYear` INTEGER NOT NULL, `areaNo` TEXT NOT NULL, `areaName` TEXT NOT NULL, `exclusiveArea` REAL NOT NULL, `dongName` TEXT NOT NULL, `hoName` TEXT NOT NULL, `officialPriceManwon` INTEGER NOT NULL, `minOfficialPriceManwon` INTEGER NOT NULL, `maxOfficialPriceManwon` INTEGER NOT NULL, `formattedPrice` TEXT NOT NULL, `yoyChangeRate` REAL NOT NULL, `syncedAt` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "complexNo",
+            "columnName": "complexNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "baseYear",
+            "columnName": "baseYear",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "areaNo",
+            "columnName": "areaNo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "areaName",
+            "columnName": "areaName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "exclusiveArea",
+            "columnName": "exclusiveArea",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dongName",
+            "columnName": "dongName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hoName",
+            "columnName": "hoName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "officialPriceManwon",
+            "columnName": "officialPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minOfficialPriceManwon",
+            "columnName": "minOfficialPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "maxOfficialPriceManwon",
+            "columnName": "maxOfficialPriceManwon",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "formattedPrice",
+            "columnName": "formattedPrice",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yoyChangeRate",
+            "columnName": "yoyChangeRate",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncedAt",
+            "columnName": "syncedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_official_prices_complexNo_baseYear_areaName",
+            "unique": false,
+            "columnNames": [
+              "complexNo",
+              "baseYear",
+              "areaName"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_official_prices_complexNo_baseYear_areaName` ON `${TABLE_NAME}` (`complexNo`, `baseYear`, `areaName`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "sync_logs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startedAt` INTEGER NOT NULL, `finishedAt` INTEGER NOT NULL, `triggerType` TEXT NOT NULL, `status` TEXT NOT NULL, `targetComplexCount` INTEGER NOT NULL, `syncedComplexCount` INTEGER NOT NULL, `totalArticlesFetched` INTEGER NOT NULL, `message` TEXT NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "startedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "finishedAt",
+            "columnName": "finishedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "triggerType",
+            "columnName": "triggerType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetComplexCount",
+            "columnName": "targetComplexCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncedComplexCount",
+            "columnName": "syncedComplexCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalArticlesFetched",
+            "columnName": "totalArticlesFetched",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "message",
+            "columnName": "message",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '910eb4b17b5fb904dd3f8c75b7153cd7')"
+    ]
+  }
+}

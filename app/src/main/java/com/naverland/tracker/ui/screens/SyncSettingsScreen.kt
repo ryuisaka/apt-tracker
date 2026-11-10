@@ -1,0 +1,669 @@
+package com.naverland.tracker.ui.screens
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.KeyboardType
+import com.naverland.tracker.util.AlertSettings
+import kotlin.math.roundToLong
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.naverland.tracker.data.local.entity.SyncLogEntity
+import com.naverland.tracker.ui.theme.NaverGreen
+import com.naverland.tracker.ui.viewmodel.MainViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SyncSettingsScreen(
+    viewModel: MainViewModel,
+    onNavigateBack: () -> Unit
+) {
+    val settings by viewModel.syncSettings.collectAsState()
+    val syncLogs by viewModel.syncLogs.collectAsState()
+    val isSyncing by viewModel.isSyncing.collectAsState()
+    val alertSettings by viewModel.alertSettings.collectAsState()
+
+    var tempHour by remember(settings.syncHour) { mutableIntStateOf(settings.syncHour) }
+    var tempMinute by remember(settings.syncMinute) { mutableIntStateOf(settings.syncMinute) }
+
+    val nextRunDateFormat = remember { SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.KOREA) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "자동 동기화 설정",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "뒤로가기",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // 1. 자동 동기화 및 데몬 서비스 스위치
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "자동 동기화",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "매일 정해진 시각에 관심 단지의 매물 현황을 자동으로 수집합니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        SettingSwitchRow(
+                            title = "매일 자동 동기화",
+                            subtitle = if (settings.lastScheduledNextRunMillis > 0L && settings.autoSyncEnabled) {
+                                "다음 실행: ${nextRunDateFormat.format(Date(settings.lastScheduledNextRunMillis))}"
+                            } else {
+                                "꺼짐"
+                            },
+                            checked = settings.autoSyncEnabled,
+                            onCheckedChange = { viewModel.setAutoSyncEnabled(it) }
+                        )
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+                        SettingSwitchRow(
+                            title = "Wi-Fi에서만 동기화",
+                            subtitle = "모바일 데이터를 아끼려면 켜세요.",
+                            checked = settings.wifiOnly,
+                            onCheckedChange = { viewModel.setWifiOnly(it) }
+                        )
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+                        SettingSwitchRow(
+                            title = "동기화 완료 알림",
+                            subtitle = "동기화가 끝나면 단지별 매물 수 요약을 알려줍니다.",
+                            checked = settings.notifyOnSyncComplete,
+                            onCheckedChange = { viewModel.setNotifyOnComplete(it) }
+                        )
+                    }
+                }
+            }
+
+            // 자동 동기화가 제때 실행되기 위한 시스템 설정 안내
+            if (settings.autoSyncEnabled) {
+                item {
+                    SchedulingHealthCard(
+                        canScheduleExactAlarms = { viewModel.canScheduleExactAlarms() },
+                        onSystemSettingsMayHaveChanged = { viewModel.reapplySchedule() }
+                    )
+                }
+            }
+
+            // 2. 매일 자동 Sync 시각 지정
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "동기화 시각",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // 빠른 프리셋 칩
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val presets = listOf(7 to 0, 8 to 30, 9 to 0, 12 to 0, 18 to 0, 21 to 0)
+                            presets.forEach { (h, m) ->
+                                val label = String.format("%02d:%02d", h, m)
+                                FilterChip(
+                                    selected = tempHour == h && tempMinute == m,
+                                    onClick = {
+                                        tempHour = h
+                                        tempMinute = m
+                                        viewModel.setSyncTime(h, m)
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // 시/분 미세 조정 컨트롤
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TimeStepperControl(
+                                label = "시",
+                                value = tempHour,
+                                onDecrement = { tempHour = (tempHour + 23) % 24 },
+                                onIncrement = { tempHour = (tempHour + 1) % 24 }
+                            )
+                            Text(
+                                text = ":",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TimeStepperControl(
+                                label = "분",
+                                value = tempMinute,
+                                onDecrement = { tempMinute = (tempMinute + 55) % 60 },
+                                onIncrement = { tempMinute = (tempMinute + 5) % 60 }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { viewModel.setSyncTime(tempHour, tempMinute) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors()
+                            ) {
+                                Text(String.format("%02d:%02d 저장", tempHour, tempMinute))
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.syncAllComplexesNow() },
+                                enabled = !isSyncing,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (isSyncing) "동기화 중..." else "지금 동기화")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 변동 알림 조건
+            item {
+                ListingAlertCard(
+                    settings = alertSettings,
+                    onChange = { viewModel.updateAlertSettings(it) }
+                )
+            }
+
+            // 3. 동기화 실행 로그 히스토리
+            item {
+                Text(
+                    text = "동기화 기록 ${syncLogs.size}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (syncLogs.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Text(
+                            text = "아직 기록된 동기화 로그가 없습니다.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
+                }
+            } else {
+                items(syncLogs, key = { it.id }) { log ->
+                    SyncLogItemCard(log)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 자동 동기화 때 어떤 변동을 알림으로 받을지 정합니다.
+ * (수동 동기화는 화면에서 바로 확인하므로 알림을 보내지 않습니다.)
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ListingAlertCard(
+    settings: AlertSettings,
+    onChange: (AlertSettings) -> Unit
+) {
+    // 상한가는 억 단위로 입력받아 만원 단위로 저장
+    var maxPriceText by remember {
+        mutableStateOf(
+            if (settings.maxDealPriceManwon > 0L) {
+                (settings.maxDealPriceManwon / 10_000.0).toBigDecimal().stripTrailingZeros().toPlainString()
+            } else ""
+        )
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "변동 알림",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "자동 동기화에서 조건에 맞는 변동이 발견되면 단지별로 알려줍니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingSwitchRow(
+                title = "신규 매물",
+                subtitle = "새로 나온 세대가 있을 때",
+                checked = settings.notifyNewListing,
+                onCheckedChange = { onChange(settings.copy(notifyNewListing = it)) }
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            SettingSwitchRow(
+                title = "호가 인하",
+                subtitle = "기존 매물의 호가가 내려갔을 때",
+                checked = settings.notifyPriceDown,
+                onCheckedChange = { onChange(settings.copy(notifyPriceDown = it)) }
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            SettingSwitchRow(
+                title = "노출 종료",
+                subtitle = "매물이 목록에서 사라졌을 때 (거래 완료 또는 철회)",
+                checked = settings.notifyRemoved,
+                onCheckedChange = { onChange(settings.copy(notifyRemoved = it)) }
+            )
+
+            if (settings.isAnyEnabled) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+                Text(
+                    text = "알림 받을 거래유형",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = settings.tradeTypes.isEmpty(),
+                        onClick = { onChange(settings.copy(tradeTypes = emptySet())) },
+                        label = { Text("전체") }
+                    )
+                    listOf("A1" to "매매", "B1" to "전세", "B2" to "월세").forEach { (code, label) ->
+                        FilterChip(
+                            selected = code in settings.tradeTypes,
+                            onClick = {
+                                val next = if (code in settings.tradeTypes) {
+                                    settings.tradeTypes - code
+                                } else {
+                                    settings.tradeTypes + code
+                                }
+                                onChange(settings.copy(tradeTypes = next))
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = maxPriceText,
+                    onValueChange = { input ->
+                        val cleaned = input.filter { it.isDigit() || it == '.' }.take(8)
+                        maxPriceText = cleaned
+                        val eok = cleaned.toDoubleOrNull()
+                        onChange(
+                            settings.copy(
+                                maxDealPriceManwon = if (eok != null && eok > 0.0) (eok * 10_000).roundToLong() else 0L
+                            )
+                        )
+                    },
+                    label = { Text("매매 호가 상한 (억)") },
+                    supportingText = { Text("이 금액 이하의 매매 매물만 알립니다. 비우면 제한 없음. 예: 12.5") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 자동 동기화가 정해진 시각에 실행되려면 필요한 시스템 설정 두 가지의 상태를 보여주고,
+ * 허용되지 않았으면 해당 설정 화면으로 보냅니다.
+ */
+@Composable
+private fun SchedulingHealthCard(
+    canScheduleExactAlarms: () -> Boolean,
+    onSystemSettingsMayHaveChanged: () -> Unit
+) {
+    val context = LocalContext.current
+
+    fun isBatteryUnrestricted(): Boolean {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        return powerManager.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    var exactAlarmAllowed by remember { mutableStateOf(canScheduleExactAlarms()) }
+    var batteryUnrestricted by remember { mutableStateOf(isBatteryUnrestricted()) }
+
+    // 시스템 설정 화면에서 돌아왔을 때 상태를 다시 읽고, 권한이 바뀌었으면 알람을 다시 겁니다.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val nowAllowed = canScheduleExactAlarms()
+        if (nowAllowed != exactAlarmAllowed) onSystemSettingsMayHaveChanged()
+        exactAlarmAllowed = nowAllowed
+        batteryUnrestricted = isBatteryUnrestricted()
+    }
+
+    fun open(intent: Intent, fallbackAction: String) {
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                context.startActivity(Intent(fallbackAction))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "제때 실행되기 위한 설정",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SystemSettingRow(
+                title = "정확한 시각에 실행",
+                okText = "허용됨",
+                problemText = "허용되지 않아 수십 분까지 늦게 실행될 수 있습니다.",
+                isOk = exactAlarmAllowed,
+                actionLabel = "허용하기",
+                onAction = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        open(
+                            Intent(
+                                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:${context.packageName}")
+                            ),
+                            Settings.ACTION_SETTINGS
+                        )
+                    }
+                }
+            )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+
+            SystemSettingRow(
+                title = "배터리 사용 제한 없음",
+                okText = "제한 없음",
+                problemText = "배터리 최적화 대상이라 절전 중에는 동기화가 미뤄지거나 누락될 수 있습니다. 목록에서 이 앱을 찾아 '최적화 안 함'으로 바꾸세요.",
+                isOk = batteryUnrestricted,
+                actionLabel = "설정 열기",
+                onAction = {
+                    open(
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                        Settings.ACTION_SETTINGS
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SystemSettingRow(
+    title: String,
+    okText: String,
+    problemText: String,
+    isOk: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = if (isOk) okText else problemText,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
+        }
+        if (!isOk) {
+            Spacer(modifier = Modifier.width(12.dp))
+            OutlinedButton(onClick = onAction) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun TimeStepperControl(
+    label: String,
+    value: Int,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onDecrement) {
+                Icon(Icons.Default.Remove, contentDescription = "감소")
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Text(
+                    text = String.format("%02d", value),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+            IconButton(onClick = onIncrement) {
+                Icon(Icons.Default.Add, contentDescription = "증가")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncLogItemCard(log: SyncLogEntity) {
+    val fmt = remember { SimpleDateFormat("MM.dd HH:mm", Locale.KOREA) }
+    val durationSec = ((log.finishedAt - log.startedAt).coerceAtLeast(0L)) / 1000.0
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val triggerLabel = when (log.triggerType) {
+                    "MANUAL" -> "수동"
+                    "MANUAL_ADD" -> "단지 추가"
+                    "INITIAL" -> "최초 실행"
+                    else -> "자동"
+                }
+                val statusLabel = when (log.status) {
+                    "SUCCESS" -> "성공"
+                    "PARTIAL" -> "일부 실패"
+                    "FAILED" -> "실패"
+                    else -> log.status
+                }
+                val (badgeBg, badgeFg) = when (log.status) {
+                    "SUCCESS" -> MaterialTheme.colorScheme.primaryContainer to
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    "PARTIAL" -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f) to
+                        MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f) to
+                        MaterialTheme.colorScheme.error
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = badgeBg
+                ) {
+                    Text(
+                        text = "$triggerLabel · $statusLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeFg,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    text = "${fmt.format(Date(log.startedAt))} (${String.format(Locale.KOREA, "%.1fs", durationSec)})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = log.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

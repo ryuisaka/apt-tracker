@@ -1,0 +1,212 @@
+package com.naverland.tracker.data.repository
+
+import com.naverland.tracker.data.local.entity.ArticleSnapshotEntity
+import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
+import com.naverland.tracker.data.local.entity.DailySnapshotEntity
+import com.naverland.tracker.data.remote.dto.RemoteArticleItem
+import com.naverland.tracker.util.ArticleIdentityMatcher
+import com.naverland.tracker.util.ListingUnitGrouper
+import kotlin.math.roundToLong
+
+/**
+ * 오늘 수집한 광고 목록과 직전 기록을 비교해 오늘자 스냅샷(광고별 기록 + 일별 통계)을 만듭니다.
+ * DB·네트워크에 의존하지 않는 순수 계산이라 단위 테스트가 가능합니다.
+ *
+ * 건수·최저/최고가·신규/종료는 모두 "세대" 기준입니다.
+ * (같은 세대를 중개사 여러 곳이 올린 광고는 1건으로 셉니다.)
+ */
+object SyncSnapshotBuilder {
+
+    data class Result(
+        val articleEntities: List<ArticleSnapshotEntity>,
+        val dailySnapshots: List<DailySnapshotEntity>,
+        /** 단지 전체("ALL") 집계. dailySnapshots 에도 포함되어 있습니다. */
+        val total: DailySnapshotEntity
+    )
+
+    fun build(
+        complexNo: String,
+        todayStr: String,
+        pyeongList: List<ComplexPyeongInfo>,
+        remoteArticles: List<RemoteArticleItem>,
+        previousActiveArticles: List<ArticleSnapshotEntity>,
+        recentRemovedPool: List<ArticleSnapshotEntity>,
+        syncedAt: Long
+    ): Result {
+        // 1) 광고 단위 매칭: 유지 / 호가변동 / 재등록 / 신규 / 사라짐
+        val matchOutput = ArticleIdentityMatcher.matchArticles(
+            complexNo = complexNo,
+            todayStr = todayStr,
+            currentItems = remoteArticles,
+            previousActiveArticles = previousActiveArticles,
+            recentRemovedPool = recentRemovedPool
+        )
+
+        // 2) 세대 단위 묶음
+        val unitIdByArticleNo = ListingUnitGrouper.assignUnitIds(
+            complexNo = complexNo,
+            ads = matchOutput.activeResults.map { ListingUnitGrouper.Ad(it.item, it.previousUnitId) }
+        )
+        val previousUnitIds = previousActiveArticles.map { it.effectiveUnitId }.toHashSet()
+
+        // 어제의 광고가 같은 번호로 오늘도 이어지고 있는 세대
+        val continuingUnitIds = matchOutput.activeResults
+            .filter { it.changeStatus in CONTINUING_STATUSES }
+            .map { unitIdByArticleNo.getValue(it.item.articleNo) }
+            .toHashSet()
+
+        val activeEntities = matchOutput.activeResults.map { matched ->
+            val item = matched.item
+            val unitId = unitIdByArticleNo.getValue(item.articleNo)
+            val status = when {
+                // 광고는 새로 올라왔지만 세대는 어제도 매물로 나와 있었다면 "신규"가 아니라 "광고 추가"
+                matched.changeStatus == ArticleSnapshotEntity.CHANGE_NEW && unitId in previousUnitIds ->
+                    ArticleSnapshotEntity.CHANGE_AD_ADDED
+                // 같은 세대의 다른 광고가 계속 이어지고 있다면, 호가 변동 없는 "재등록"은
+                // 세대가 내렸다 다시 나온 것이 아니라 중개사 광고가 교체된 것
+                matched.changeStatus == ArticleSnapshotEntity.CHANGE_RELISTED && unitId in continuingUnitIds ->
+                    ArticleSnapshotEntity.CHANGE_AD_ADDED
+                else -> matched.changeStatus
+            }
+            ArticleSnapshotEntity(
+                complexNo = complexNo,
+                date = todayStr,
+                articleNo = item.articleNo,
+                propertyUid = matched.propertyUid,
+                unitId = unitId,
+                previousArticleNo = matched.previousArticleNo,
+                relistCount = matched.relistCount,
+                isExactFloor = matched.isExactFloor,
+                floorClusterLabel = matched.floorClusterLabel,
+                articleName = item.articleName,
+                tradeTypeCode = item.tradeTypeCode,
+                tradeTypeName = item.tradeTypeName,
+                areaNo = item.areaNo,
+                areaName = item.areaName,
+                supplyArea = item.supplyArea,
+                exclusiveArea = item.exclusiveArea,
+                buildingName = item.buildingName,
+                floorInfo = item.floorInfo,
+                direction = item.direction,
+                dealOrWarrantPrc = item.dealOrWarrantPrc,
+                priceManwon = item.priceManwon,
+                rentPrc = item.rentPrc,
+                rentPriceManwon = item.rentPriceManwon,
+                articleConfirmYmd = item.articleConfirmYmd,
+                articleFeatureDesc = item.articleFeatureDesc,
+                tagListText = item.tagList.joinToString(","),
+                realtorName = item.realtorName,
+                sameAddrCnt = item.sameAddrCnt,
+                sameAddrMaxPrc = item.sameAddrMaxPrc,
+                sameAddrMinPrc = item.sameAddrMinPrc,
+                changeStatus = status,
+                previousPriceManwon = matched.previousPriceManwon,
+                priceDiffManwon = matched.priceDiffManwon,
+                syncedAt = syncedAt
+            )
+        }
+
+        // 3) 사라진 광고: 같은 세대의 다른 광고가 남아 있으면 "광고 내림", 세대의 광고가 모두 사라졌으면 "종료"
+        val todayUnitIds = activeEntities.map { it.unitId }.toHashSet()
+        val goneEntities = matchOutput.stillRemovedEntities.map { gone ->
+            val unitId = gone.effectiveUnitId
+            gone.copy(
+                id = 0L,
+                date = todayStr,
+                unitId = unitId,
+                changeStatus = if (unitId in todayUnitIds) {
+                    ArticleSnapshotEntity.CHANGE_AD_WITHDRAWN
+                } else {
+                    ArticleSnapshotEntity.CHANGE_REMOVED
+                },
+                previousPriceManwon = gone.priceManwon,
+                priceDiffManwon = 0L,
+                syncedAt = syncedAt
+            )
+        }
+
+        // 4) 세대 기준 일별 통계 (전체 + 평형별)
+        val activeUnits = ListingUnitGrouper.summarize(activeEntities)
+        val removedUnits = ListingUnitGrouper.summarize(
+            goneEntities.filter { it.changeStatus == ArticleSnapshotEntity.CHANGE_REMOVED }
+        )
+
+        val total = buildDaily(
+            complexNo = complexNo,
+            date = todayStr,
+            areaNo = "ALL",
+            areaName = "전체",
+            units = activeUnits,
+            adCount = activeEntities.size,
+            removedUnitCount = removedUnits.size,
+            syncedAt = syncedAt
+        )
+        val perPyeong = pyeongList.map { pyeong ->
+            buildDaily(
+                complexNo = complexNo,
+                date = todayStr,
+                areaNo = pyeong.areaNo,
+                areaName = pyeong.areaName,
+                units = activeUnits.filter { it.areaNo == pyeong.areaNo },
+                adCount = activeEntities.count { it.areaNo == pyeong.areaNo },
+                removedUnitCount = removedUnits.count { it.areaNo == pyeong.areaNo },
+                syncedAt = syncedAt
+            )
+        }
+
+        return Result(
+            articleEntities = activeEntities + goneEntities,
+            dailySnapshots = listOf(total) + perPyeong,
+            total = total
+        )
+    }
+
+    private val CONTINUING_STATUSES = setOf(
+        ArticleSnapshotEntity.CHANGE_UNCHANGED,
+        ArticleSnapshotEntity.CHANGE_PRICE_DOWN,
+        ArticleSnapshotEntity.CHANGE_PRICE_UP
+    )
+
+    private fun buildDaily(
+        complexNo: String,
+        date: String,
+        areaNo: String,
+        areaName: String,
+        units: List<ListingUnitGrouper.UnitSummary>,
+        adCount: Int,
+        removedUnitCount: Int,
+        syncedAt: Long
+    ): DailySnapshotEntity {
+        val deals = units.filter { it.tradeTypeCode == "A1" }
+        val leases = units.filter { it.tradeTypeCode == "B1" }
+        val rents = units.filter { it.tradeTypeCode == "B2" }
+
+        // 호가가 없는(0) 세대는 최저/최고/평균 계산에서 제외
+        val dealPrices = deals.map { it.minPriceManwon }.filter { it > 0L }
+        val leasePrices = leases.map { it.minPriceManwon }.filter { it > 0L }
+
+        return DailySnapshotEntity(
+            complexNo = complexNo,
+            date = date,
+            areaNo = areaNo,
+            areaName = areaName,
+            dealCount = deals.size,
+            leaseCount = leases.size,
+            rentCount = rents.size,
+            totalAdCount = adCount,
+            dealMinPriceManwon = dealPrices.minOrNull() ?: 0L,
+            dealMaxPriceManwon = dealPrices.maxOrNull() ?: 0L,
+            dealAvgPriceManwon = if (dealPrices.isNotEmpty()) dealPrices.average().roundToLong() else 0L,
+            leaseMinPriceManwon = leasePrices.minOrNull() ?: 0L,
+            leaseMaxPriceManwon = leasePrices.maxOrNull() ?: 0L,
+            leaseAvgPriceManwon = if (leasePrices.isNotEmpty()) leasePrices.average().roundToLong() else 0L,
+            rentMinDepositManwon = rents.map { it.representative.priceManwon }.filter { it > 0L }.minOrNull() ?: 0L,
+            rentMinMonthlyManwon = rents.map { it.representative.rentPriceManwon }.filter { it > 0L }.minOrNull() ?: 0L,
+            newArticleCount = units.count { it.isNew },
+            relistedArticleCount = units.count { it.isRelisted },
+            removedArticleCount = removedUnitCount,
+            priceChangedCount = units.count { it.isPriceChanged },
+            syncedAt = syncedAt
+        )
+    }
+}
