@@ -31,7 +31,8 @@ class ListingUnitAndSnapshotTest {
         sameAddrMax: String = "",
         trade: String = "A1",
         rent: Long = 0L,
-        desc: String = ""
+        desc: String = "",
+        direction: String = "남향"
     ) = RemoteArticleItem(
         articleNo = articleNo,
         articleName = "테스트단지",
@@ -43,7 +44,7 @@ class ListingUnitAndSnapshotTest {
         exclusiveArea = 84.9,
         buildingName = dong,
         floorInfo = floor,
-        direction = "남향",
+        direction = direction,
         dealOrWarrantPrc = price.toString(),
         priceManwon = price,
         rentPrc = if (rent > 0) rent.toString() else "",
@@ -194,5 +195,60 @@ class ListingUnitAndSnapshotTest {
         )
         assertFalse(ArticleIdentityMatcher.hasConflictingUnitAttributes("21층 고층", "최상층 펜트"))
         assertTrue(ArticleIdentityMatcher.hasConflictingUnitAttributes("1층 필로티 위", "탑층 조망 좋음"))
+    }
+
+    @Test
+    fun sameUnitWithDifferentBrokerDirectionOrMaskedFloor_isMergedIntoOneUnit() {
+        val snapshot = build(
+            "2026-11-10",
+            listOf(
+                // 사례 1: 양창형이라 중개사 3곳은 남서향, 1곳은 북서향으로 올린 동일 세대 (sameAddrCnt = 4)
+                ad("101", "101동", "저/32", 157000L, "가공인", sameAddrCnt = 4, sameAddrMin = "15억 7,000", sameAddrMax = "15억 7,000", direction = "남서향"),
+                ad("102", "101동", "저/32", 157000L, "나공인", sameAddrCnt = 4, sameAddrMin = "15억 7,000", sameAddrMax = "15억 7,000", direction = "북서향"),
+                ad("103", "101동", "저/32", 157000L, "다공인", sameAddrCnt = 4, sameAddrMin = "15억 7,000", sameAddrMax = "15억 7,000", direction = "남서향"),
+                ad("104", "101동", "저/32", 157000L, "라공인", sameAddrCnt = 4, sameAddrMin = "15억 7,000", sameAddrMax = "15억 7,000", direction = "남서향"),
+                // 사례 2: 중개사 2곳은 남서향, 1곳은 남향으로 올린 동일 세대 (sameAddrCnt = 3)
+                ad("201", "101동", "중/32", 170000L, "마공인", sameAddrCnt = 3, sameAddrMin = "17억", sameAddrMax = "17억", direction = "남서향", desc = "전망좋은 입구동"),
+                ad("202", "101동", "중/32", 170000L, "바공인", sameAddrCnt = 3, sameAddrMin = "17억", sameAddrMax = "17억", direction = "남향", desc = ""),
+                ad("203", "101동", "중/32", 170000L, "사공인", sameAddrCnt = 3, sameAddrMin = "17억", sameAddrMax = "17억", direction = "남서향", desc = "양창구조 개방감굿"),
+                // 사례 3: 중개사 3곳은 구체 층수(27/29), 1곳은 비노출 고층(고/29)으로 올린 동일 전세 세대 (sameAddrCnt = 4)
+                ad("301", "106동", "고/29", 75000L, "아공인", sameAddrCnt = 4, sameAddrMin = "7억 5,000", sameAddrMax = "7억 5,000", trade = "B1", direction = "남동향", desc = ""),
+                ad("302", "106동", "27/29", 75000L, "자공인", sameAddrCnt = 4, sameAddrMin = "7억 5,000", sameAddrMax = "7억 5,000", trade = "B1", direction = "남동향", desc = "구성역 역세권 풀옵션"),
+                ad("303", "106동", "27/29", 75000L, "차공인", sameAddrCnt = 4, sameAddrMin = "7억 5,000", sameAddrMax = "7억 5,000", trade = "B1", direction = "남동향", desc = "수영장 부대시설"),
+                ad("304", "106동", "27/29", 75000L, "카공인", sameAddrCnt = 4, sameAddrMin = "7억 5,000", sameAddrMax = "7억 5,000", trade = "B1", direction = "남동향", desc = "전망좋음")
+            )
+        )
+
+        assertEquals("매매는 2세대로 집계되어야 함", 2, snapshot.total.dealCount)
+        assertEquals("전세는 1세대로 집계되어야 함", 1, snapshot.total.leaseCount)
+        assertEquals("전체 광고 수는 11개", 11, snapshot.total.totalAdCount)
+
+        val units = ListingUnit.fromArticles(snapshot.articleEntities)
+        assertEquals(3, units.size)
+
+        val leaseUnit = units.single { it.representative.tradeTypeCode == "B1" }
+        assertEquals(4, leaseUnit.adCount)
+        assertTrue("구체 층수(27/29) 광고가 비노출 층수(고/29)보다 대표 광고로 우선 선택되어야 함", leaseUnit.representative.isExactFloor)
+        assertEquals("27/29", leaseUnit.representative.floorInfo)
+    }
+
+    @Test
+    fun differentUnitsWithSameAddrCntAndPrice_areNeverOverMerged() {
+        val snapshot = build(
+            "2026-11-10",
+            listOf(
+                // 코너 케이스 A: 둘 다 중층 대역이지만 구체 층수가 다른 두 세대 (12/32 vs 18/32)
+                ad("401", "101동", "12/32", 160000L, "가공인", sameAddrCnt = 2, sameAddrMin = "16억", sameAddrMax = "16억"),
+                ad("402", "101동", "18/32", 160000L, "나공인", sameAddrCnt = 2, sameAddrMin = "16억", sameAddrMax = "16억"),
+                // 코너 케이스 B: 이미 정원(sameAddrCnt = 2)을 다 채운 남동향 1세대 + 남서향 1세대 (총 2세대, 광고 4개)
+                ad("501", "102동", "중/32", 170000L, "다공인", sameAddrCnt = 2, sameAddrMin = "17억", sameAddrMax = "17억", direction = "남동향"),
+                ad("502", "102동", "중/32", 170000L, "라공인", sameAddrCnt = 2, sameAddrMin = "17억", sameAddrMax = "17억", direction = "남동향"),
+                ad("503", "102동", "중/32", 170000L, "마공인", sameAddrCnt = 2, sameAddrMin = "17억", sameAddrMax = "17억", direction = "남서향"),
+                ad("504", "102동", "중/32", 170000L, "바공인", sameAddrCnt = 2, sameAddrMin = "17억", sameAddrMax = "17억", direction = "남서향")
+            )
+        )
+
+        assertEquals("과병합 없이 총 4세대로 분리되어야 함", 4, snapshot.total.dealCount)
+        assertEquals(6, snapshot.total.totalAdCount)
     }
 }

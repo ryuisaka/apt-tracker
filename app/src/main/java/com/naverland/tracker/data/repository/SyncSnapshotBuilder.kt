@@ -55,6 +55,13 @@ object SyncSnapshotBuilder {
             .map { unitIdByArticleNo.getValue(it.item.articleNo) }
             .toHashSet()
 
+        // 동일 동·평형·비노출 층대(저/중/고)에 "서로 다른 세대(unitId)"가 2개 이상일 때만 구분 라벨 부여
+        // (같은 세대의 중복 광고 여러 개가 서로 다른 매물처럼 라벨링되는 현상 방지)
+        val unitFloorClusterLabels = buildUnitFloorClusterLabels(
+            activeResults = matchOutput.activeResults,
+            unitIdByArticleNo = unitIdByArticleNo
+        )
+
         val activeEntities = matchOutput.activeResults.map { matched ->
             val item = matched.item
             val unitId = unitIdByArticleNo.getValue(item.articleNo)
@@ -77,7 +84,7 @@ object SyncSnapshotBuilder {
                 previousArticleNo = matched.previousArticleNo,
                 relistCount = matched.relistCount,
                 isExactFloor = matched.isExactFloor,
-                floorClusterLabel = matched.floorClusterLabel,
+                floorClusterLabel = unitFloorClusterLabels[unitId].orEmpty(),
                 articleName = item.articleName,
                 tradeTypeCode = item.tradeTypeCode,
                 tradeTypeName = item.tradeTypeName,
@@ -166,6 +173,42 @@ object SyncSnapshotBuilder {
         ArticleSnapshotEntity.CHANGE_PRICE_DOWN,
         ArticleSnapshotEntity.CHANGE_PRICE_UP
     )
+
+    private fun buildUnitFloorClusterLabels(
+        activeResults: List<ArticleIdentityMatcher.MatchedArticleResult>,
+        unitIdByArticleNo: Map<String, String>
+    ): Map<String, String> {
+        val byUnit = activeResults.groupBy { unitIdByArticleNo.getValue(it.item.articleNo) }
+        val labels = HashMap<String, String>()
+
+        // 세대 내 광고 중 하나라도 구체 층수(예: 27/29)가 있으면 층이 확인된 세대이므로 비노출 클러스터 대상에서 제외
+        val vagueUnits = byUnit.filter { (_, members) -> members.none { it.isExactFloor } }
+
+        vagueUnits.entries
+            .groupBy { (_, members) ->
+                val sample = members.first().item
+                val spec = ArticleIdentityMatcher.parseFloorSpec(sample.floorInfo)
+                val dong = sample.buildingName.trim().removeSuffix("동").trim()
+                "${dong}_${sample.areaName}_${sample.tradeTypeCode}_${spec.floorBand}"
+            }
+            .values
+            .forEach { unitGroup ->
+                if (unitGroup.size > 1) {
+                    unitGroup.forEachIndexed { seqIdx, (unitId, members) ->
+                        val spec = ArticleIdentityMatcher.parseFloorSpec(members.first().item.floorInfo)
+                        val bandKor = when (spec.floorBand) {
+                            ArticleIdentityMatcher.FloorBand.LOW -> "저층"
+                            ArticleIdentityMatcher.FloorBand.MID -> "중층"
+                            ArticleIdentityMatcher.FloorBand.HIGH -> "고층"
+                            else -> "비노출층"
+                        }
+                        labels[unitId] = "동일동 $bandKor 개별매물 #${seqIdx + 1} (타세대 구분됨)"
+                    }
+                }
+            }
+
+        return labels
+    }
 
     private fun buildDaily(
         complexNo: String,
