@@ -24,15 +24,14 @@ class DailySyncWorker(
         val triggerType = inputData.getString(KEY_TRIGGER_TYPE) ?: ComplexRepository.TRIGGER_WORK_MANAGER
 
         return try {
-            val result = app.repository.syncAllComplexes(triggerType = triggerType)
+            // 조건에 맞는 변동(신규·인하 등)은 그 단지의 저장이 끝나는 즉시 알립니다.
+            // 뒤 단지를 수집하다 작업이 중단되어도 앞 단지의 알림은 이미 전달된 상태입니다.
+            val result = app.repository.syncAllComplexes(triggerType = triggerType) { complexAlerts ->
+                SyncNotificationHelper.showListingAlertNotification(applicationContext, complexAlerts)
+            }
             val log = result.log
 
             app.syncScheduleManager.scheduleNextAlarmOnly()
-
-            // 조건에 맞는 변동(신규·인하 등)은 수집된 즉시 단지별로 알립니다.
-            result.alerts.forEach {
-                SyncNotificationHelper.showListingAlertNotification(applicationContext, it)
-            }
 
             // 실패한 단지가 있으면 간격을 두고 몇 차례 재시도합니다.
             // (재시도에서는 이미 수집된 단지를 다시 요청하지 않습니다.)

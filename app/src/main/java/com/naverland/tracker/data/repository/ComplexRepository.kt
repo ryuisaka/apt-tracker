@@ -345,7 +345,10 @@ class ComplexRepository(
 
     data class SyncRunResult(
         val log: SyncLogEntity,
-        /** 이번 실행에서 새로 수집한 단지들의 변동 알림 (건너뛴 단지는 포함되지 않음) */
+        /**
+         * 이번 실행에서 새로 수집한 단지들의 변동 알림 (건너뛴 단지는 포함되지 않음).
+         * 같은 내용이 단지별 저장 직후 onComplexAlerts 로 이미 전달됩니다.
+         */
         val alerts: List<ComplexAlerts>
     )
 
@@ -357,8 +360,15 @@ class ComplexRepository(
      *   status = SKIPPED 인 로그를 (저장하지 않고) 돌려줍니다.
      * - 일부만 성공한 뒤의 재시도에서는 예정 시각 이후 이미 수집된 단지를 다시 요청하지 않습니다.
      * 수동 실행은 항상 모든 단지를 다시 수집합니다.
+     *
+     * @param onComplexAlerts 단지 하나의 저장이 끝날 때마다, 그 단지에 알릴 변동이 있으면 바로 호출됩니다.
+     *   알림을 실행이 모두 끝난 뒤에 한꺼번에 보내면, 뒤 단지를 수집하다 작업이 중단되었을 때
+     *   이미 저장된 단지의 알림이 사라집니다(재시도에서는 그 단지를 건너뛰므로 다시 만들어지지 않음).
      */
-    suspend fun syncAllComplexes(triggerType: String): SyncRunResult = withContext(Dispatchers.IO) {
+    suspend fun syncAllComplexes(
+        triggerType: String,
+        onComplexAlerts: suspend (ComplexAlerts) -> Unit = {}
+    ): SyncRunResult = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             val startedAt = System.currentTimeMillis()
             val isAutomatic = triggerType !in MANUAL_TRIGGERS
@@ -411,7 +421,9 @@ class ComplexRepository(
                         alertSettings
                     )
                     if (complexAlerts.isNotEmpty()) {
-                        alerts.add(ComplexAlerts(updated.complexNo, updated.complexName, complexAlerts))
+                        val alertsForComplex = ComplexAlerts(updated.complexNo, updated.complexName, complexAlerts)
+                        alerts.add(alertsForComplex)
+                        deliverAlerts(onComplexAlerts, alertsForComplex)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -454,6 +466,19 @@ class ComplexRepository(
             )
             complexDao.insertSyncLog(log)
             SyncRunResult(log = log, alerts = alerts)
+        }
+    }
+
+    /** 알림 전달 중의 오류로 이미 저장이 끝난 단지를 실패로 세지 않도록 따로 감쌉니다. */
+    private suspend fun deliverAlerts(
+        onComplexAlerts: suspend (ComplexAlerts) -> Unit,
+        alerts: ComplexAlerts
+    ) {
+        try {
+            onComplexAlerts(alerts)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
         }
     }
 
