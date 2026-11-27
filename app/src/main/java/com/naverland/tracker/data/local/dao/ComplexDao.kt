@@ -132,18 +132,26 @@ interface ComplexDao {
     /**
      * 며칠 전 삭제(REMOVED)되었다가 다시 올라오는 매물까지 추적하기 위해
      * 최근 삭제 이력 매물 풀을 조회합니다.
+     *
+     * @param sinceDate 이 날짜(포함)부터의 종료 기록만 봅니다. 기간을 두지 않으면 몇 달 전에 종료된
+     *   매물과 조건이 비슷한 새 매물이 "재등록"으로 판정됩니다.
      */
     @Query(
         """
-        SELECT * FROM article_snapshots 
-        WHERE complexNo = :complexNo 
-          AND date < :targetDate 
+        SELECT * FROM article_snapshots
+        WHERE complexNo = :complexNo
+          AND date >= :sinceDate
+          AND date < :targetDate
           AND changeStatus = 'REMOVED'
         ORDER BY date DESC
-        LIMIT 200
+        LIMIT 1000
         """
     )
-    suspend fun getRecentRemovedArticles(complexNo: String, targetDate: String): List<ArticleSnapshotEntity>
+    suspend fun getRecentRemovedArticles(
+        complexNo: String,
+        targetDate: String,
+        sinceDate: String
+    ): List<ArticleSnapshotEntity>
 
     @Query(
         """

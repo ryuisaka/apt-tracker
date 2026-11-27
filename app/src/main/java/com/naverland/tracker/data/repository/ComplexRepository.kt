@@ -236,7 +236,11 @@ class ComplexRepository(
             pyeongList = overview.pyeongList,
             remoteArticles = bundle.articles,
             previousActiveArticles = previousActiveArticles,
-            recentRemovedPool = complexDao.getRecentRemovedArticles(complexNo, todayStr),
+            recentRemovedPool = complexDao.getRecentRemovedArticles(
+                complexNo = complexNo,
+                targetDate = todayStr,
+                sinceDate = LocalDate.parse(todayStr).minusDays(RELIST_LOOKBACK_DAYS).toString()
+            ),
             hasEarlierSnapshot = complexDao.hasSnapshotBefore(complexNo, todayStr),
             syncedAt = startedAt
         )
@@ -515,5 +519,9 @@ class ComplexRepository(
         private const val SYNC_FAILED_PREFIX = "수집 실패"
         private const val BETWEEN_COMPLEX_DELAY_MS = 1_000L
         private const val SUSPICIOUS_EMPTY_THRESHOLD = 10
+
+        // 종료된 매물이 다시 나왔을 때 "재등록"으로 이어 볼 기간. 이보다 오래 전에 종료된 매물과
+        // 조건이 같은 새 매물은 재등록이 아니라 신규로 봅니다.
+        private const val RELIST_LOOKBACK_DAYS = 60L
     }
 }

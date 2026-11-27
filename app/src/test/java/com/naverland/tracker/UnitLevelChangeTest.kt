@@ -236,6 +236,29 @@ class UnitLevelChangeTest {
     }
 
     @Test
+    fun sameArticleNumberComingBack_isLinkedWithoutSimilarityCheck() {
+        val listing = ad("1001", 100000L, "가공인", desc = "올수리 입주협의")
+        val other = ad("2001", 90000L, "나공인", dong = "102동", floor = "5/20")
+        val day1 = build("2026-11-08", listOf(listing, other))
+        // 어느 날 수집에서 빠졌다가(일시 미노출 또는 수집 누락)
+        val day2 = build("2026-11-09", listOf(other), previous = day1)
+        assertEquals(1, day2.removed().size)
+
+        // 같은 매물번호로 돌아옴. 호가·설명이 크게 달라 유사도 기준으로는 다른 매물로 보일 조건
+        val back = ad("1001", 85000L, "다공인", desc = "급매 가격조정")
+        val day3 = build("2026-11-10", listOf(back, other), previous = day2, removedPool = day2.removed())
+
+        val record = day3.byNo().getValue("1001")
+        assertEquals(ArticleSnapshotEntity.CHANGE_RELISTED_PRICE_DOWN, record.changeStatus)
+        assertEquals("이전 매물번호가 자기 번호와 같으면 같은 광고가 다시 노출된 것", "1001", record.previousArticleNo)
+        assertEquals("새 번호로 다시 올린 것이 아니므로 횟수는 그대로", 0, record.relistCount)
+        assertEquals(100000L, record.previousPriceManwon)
+        assertEquals(-15000L, record.priceDiffManwon)
+        assertEquals(day1.byNo().getValue("1001").unitId, record.unitId)
+        assertEquals(0, day3.total.newArticleCount)
+    }
+
+    @Test
     fun monthlyRentUnit_lowerRentFromAnotherBrokerWithSameDeposit_isPriceDown() {
         val day1 = build("2026-11-09", listOf(ad("5001", 10000L, "가공인", trade = "B2", rent = 200L)))
         val day2 = build(

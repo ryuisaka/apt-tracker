@@ -1096,7 +1096,12 @@ private fun ListingUnitCard(unit: ListingUnit, onClick: () -> Unit) {
                 ) {
                     val prevPriceStr = PriceParser.formatManwon(statusArticle.previousPriceManwon)
                     Text(
-                        text = "재등록 매물 · 이전 #${statusArticle.previousArticleNo} ($prevPriceStr)",
+                        // 이전 매물번호가 같으면 새로 올린 것이 아니라 같은 광고가 다시 노출된 것
+                        text = if (statusArticle.previousArticleNo == statusArticle.articleNo) {
+                            "같은 매물번호로 다시 노출 · 이전 호가 $prevPriceStr"
+                        } else {
+                            "재등록 매물 · 이전 #${statusArticle.previousArticleNo} ($prevPriceStr)"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = RelistOrange,
                         fontWeight = FontWeight.Bold,
