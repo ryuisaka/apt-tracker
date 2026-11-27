@@ -125,12 +125,18 @@ object ArticleIdentityMatcher {
      * 1) 직전 스냅샷의 활성 매물(previousActiveArticles) 및
      * 2) 최근 삭제/종료 이력 매물(recentHistoricalPool)과 대조하여
      * 신규(NEW) / 재등록(RELISTED*) / 호가변동(PRICE_UP/DOWN) / 유지(UNCHANGED) / 삭제(REMOVED)를 정밀 판별합니다.
+     *
+     * @param isFirstSnapshot 비교할 이전 날짜의 수집 기록이 전혀 없는 최초 수집인지.
+     *   최초 수집에서는 모든 광고를 "신규"가 아닌 "유지"로 기록합니다.
+     *   (직전 광고 목록이 비어 있다는 것만으로는 판단할 수 없습니다. 매물이 0건이던 단지에
+     *   처음 나온 매물은 직전 목록이 비어 있어도 신규입니다.)
      */
     fun matchArticles(
         complexNo: String,
         todayStr: String,
         currentItems: List<RemoteArticleItem>,
         previousActiveArticles: List<ArticleSnapshotEntity>,
+        isFirstSnapshot: Boolean,
         recentRemovedPool: List<ArticleSnapshotEntity> = emptyList()
     ): MatchingOutput {
         val prevActiveByArticleNo = previousActiveArticles.associateBy { it.articleNo }
@@ -263,8 +269,7 @@ object ArticleIdentityMatcher {
                     previousUnitId = prevEntity.effectiveUnitId
                 )
             } else {
-                val isFirstSnapshotEver = previousActiveArticles.isEmpty() && recentRemovedPool.isEmpty()
-                val status = if (isFirstSnapshotEver) {
+                val status = if (isFirstSnapshot) {
                     ArticleSnapshotEntity.CHANGE_UNCHANGED
                 } else {
                     ArticleSnapshotEntity.CHANGE_NEW

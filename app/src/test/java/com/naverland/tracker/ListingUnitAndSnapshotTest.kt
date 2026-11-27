@@ -61,7 +61,9 @@ class ListingUnitAndSnapshotTest {
     private fun build(
         date: String,
         ads: List<RemoteArticleItem>,
-        previous: List<ArticleSnapshotEntity> = emptyList()
+        previous: List<ArticleSnapshotEntity> = emptyList(),
+        // 직전 기록을 넘기면 이전 날짜의 수집이 있었던 것으로 봅니다.
+        hasEarlierSnapshot: Boolean = previous.isNotEmpty()
     ) = SyncSnapshotBuilder.build(
         complexNo = complexNo,
         todayStr = date,
@@ -69,6 +71,7 @@ class ListingUnitAndSnapshotTest {
         remoteArticles = ads,
         previousActiveArticles = previous.filter { it.isActive },
         recentRemovedPool = emptyList(),
+        hasEarlierSnapshot = hasEarlierSnapshot,
         syncedAt = 0L
     )
 
@@ -93,6 +96,41 @@ class ListingUnitAndSnapshotTest {
         val byNo = day1.articleEntities.associateBy { it.articleNo }
         assertEquals(byNo.getValue("1001").unitId, byNo.getValue("1002").unitId)
         assertFalse(byNo.getValue("1001").unitId == byNo.getValue("2001").unitId)
+    }
+
+    @Test
+    fun firstListingInComplexThatHadNoListings_isNew() {
+        // 등록 후 매물이 한 건도 없던 단지: 광고 기록은 없지만 수집 자체는 성공했던 상태
+        val day1 = build("2026-11-09", emptyList())
+        assertTrue(day1.articleEntities.isEmpty())
+
+        val day2 = build(
+            "2026-11-10",
+            listOf(ad("1001", "101동", "10/20", 100000L, "가공인")),
+            previous = day1.articleEntities,
+            hasEarlierSnapshot = true
+        )
+        assertEquals(ArticleSnapshotEntity.CHANGE_NEW, day2.articleEntities.single().changeStatus)
+        assertEquals(1, day2.total.newArticleCount)
+        assertEquals(1, ListingUnit.fromArticles(day2.articleEntities).count { it.status == ArticleSnapshotEntity.CHANGE_NEW })
+    }
+
+    @Test
+    fun veryFirstSync_recordsExistingListingsAsUnchanged_evenWhenRepeatedTheSameDay() {
+        // 단지를 처음 등록한 날은 비교할 이전 기록이 없으므로, 같은 날 몇 번을 수집해도 "신규"로 세지 않음
+        val first = build("2026-11-09", listOf(ad("1001", "101동", "10/20", 100000L, "가공인")))
+        val again = build(
+            "2026-11-09",
+            listOf(
+                ad("1001", "101동", "10/20", 100000L, "가공인"),
+                ad("2001", "102동", "5/20", 90000L, "나공인")
+            ),
+            hasEarlierSnapshot = false
+        )
+
+        assertEquals(ArticleSnapshotEntity.CHANGE_UNCHANGED, first.articleEntities.single().changeStatus)
+        assertTrue(again.articleEntities.all { it.changeStatus == ArticleSnapshotEntity.CHANGE_UNCHANGED })
+        assertEquals(0, again.total.newArticleCount)
     }
 
     @Test

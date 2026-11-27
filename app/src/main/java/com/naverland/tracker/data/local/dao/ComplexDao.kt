@@ -80,6 +80,20 @@ interface ComplexDao {
     )
     fun observeAllAreaSnapshots(complexNo: String): Flow<List<DailySnapshotEntity>>
 
+    /**
+     * 해당 날짜 이전에 수집에 성공한 날이 있는지.
+     * 일별 기록은 매물이 0건이던 날에도 남으므로, 광고 기록 유무와 달리 "처음 수집인지"를 정확히 알 수 있습니다.
+     */
+    @Query(
+        """
+        SELECT EXISTS(
+          SELECT 1 FROM daily_snapshots
+          WHERE complexNo = :complexNo AND date < :targetDate
+        )
+        """
+    )
+    suspend fun hasSnapshotBefore(complexNo: String, targetDate: String): Boolean
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDailySnapshots(snapshots: List<DailySnapshotEntity>)
 

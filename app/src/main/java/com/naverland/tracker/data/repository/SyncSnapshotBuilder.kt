@@ -24,6 +24,10 @@ object SyncSnapshotBuilder {
         val total: DailySnapshotEntity
     )
 
+    /**
+     * @param hasEarlierSnapshot 오늘보다 앞선 날짜에 수집에 성공한 기록이 있는지.
+     *   없으면 최초 수집이므로 오늘 광고를 "신규"로 세지 않습니다.
+     */
     fun build(
         complexNo: String,
         todayStr: String,
@@ -31,6 +35,7 @@ object SyncSnapshotBuilder {
         remoteArticles: List<RemoteArticleItem>,
         previousActiveArticles: List<ArticleSnapshotEntity>,
         recentRemovedPool: List<ArticleSnapshotEntity>,
+        hasEarlierSnapshot: Boolean,
         syncedAt: Long
     ): Result {
         // 1) 광고 단위 매칭: 유지 / 호가변동 / 재등록 / 신규 / 사라짐
@@ -39,6 +44,7 @@ object SyncSnapshotBuilder {
             todayStr = todayStr,
             currentItems = remoteArticles,
             previousActiveArticles = previousActiveArticles,
+            isFirstSnapshot = !hasEarlierSnapshot,
             recentRemovedPool = recentRemovedPool
         )
 

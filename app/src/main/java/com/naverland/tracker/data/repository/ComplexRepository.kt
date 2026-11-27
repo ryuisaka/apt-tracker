@@ -234,6 +234,7 @@ class ComplexRepository(
             remoteArticles = bundle.articles,
             previousActiveArticles = previousActiveArticles,
             recentRemovedPool = complexDao.getRecentRemovedArticles(complexNo, todayStr),
+            hasEarlierSnapshot = complexDao.hasSnapshotBefore(complexNo, todayStr),
             syncedAt = startedAt
         )
         val total = snapshot.total
