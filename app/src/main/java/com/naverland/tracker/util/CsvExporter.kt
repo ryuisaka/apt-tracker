@@ -31,14 +31,17 @@ object CsvExporter {
 
     fun articleSnapshotsCsv(articles: List<ArticleSnapshotEntity>): String {
         val header = listOf(
-            "날짜", "세대ID", "매물번호", "상태", "거래유형", "평형", "전용면적", "동", "층", "향",
+            "날짜", "세대ID", "매물번호", "상태", "세대상태", "세대변동액", "거래유형", "평형", "전용면적", "동", "층", "향",
             "가격", "월세", "직전가격", "변동액", "중개사", "확인일", "이전매물번호", "설명"
         )
         val rows = articles
             .sortedWith(compareBy<ArticleSnapshotEntity> { it.date }.thenBy { it.effectiveUnitId }.thenBy { it.articleNo })
             .map {
                 listOf(
-                    it.date, it.effectiveUnitId, it.articleNo, statusLabel(it.changeStatus), it.tradeTypeName,
+                    it.date, it.effectiveUnitId, it.articleNo, statusLabel(it.changeStatus),
+                    // 세대 기준 상태는 기록이 있는 날부터 채워집니다(그 전 기록은 빈칸).
+                    if (it.unitChangeStatus.isBlank()) "" else statusLabel(it.unitChangeStatus),
+                    it.unitPriceDiffManwon, it.tradeTypeName,
                     it.areaName, it.exclusiveArea, it.buildingName, it.floorInfo, it.direction,
                     it.priceManwon, it.rentPriceManwon, it.previousPriceManwon, it.priceDiffManwon,
                     it.realtorName, it.articleConfirmYmd, it.previousArticleNo, it.articleFeatureDesc

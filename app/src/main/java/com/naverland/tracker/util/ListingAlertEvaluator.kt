@@ -1,5 +1,6 @@
 package com.naverland.tracker.util
 
+import com.naverland.tracker.data.local.entity.ArticleSnapshotEntity
 import kotlin.math.abs
 
 /** 변동 알림 조건 (설정 화면에서 지정) */
@@ -47,7 +48,7 @@ object ListingAlertEvaluator {
 
             val kind = when {
                 unit.isRemoved -> ListingAlert.Kind.REMOVED.takeIf { settings.notifyRemoved }
-                unit.status == com.naverland.tracker.data.local.entity.ArticleSnapshotEntity.CHANGE_NEW ->
+                unit.status == ArticleSnapshotEntity.CHANGE_NEW ->
                     ListingAlert.Kind.NEW.takeIf { settings.notifyNewListing }
                 unit.isPriceDown -> ListingAlert.Kind.PRICE_DOWN.takeIf { settings.notifyPriceDown }
                 else -> null
@@ -59,7 +60,7 @@ object ListingAlertEvaluator {
                 PriceParser.formatManwon(article.priceManwon)
             }
             val change = if (kind == ListingAlert.Kind.PRICE_DOWN) {
-                " (▼${PriceParser.formatManwon(abs(unit.statusArticle.priceDiffManwon))})"
+                " (▼${PriceParser.formatManwon(abs(unit.priceDiffManwon))})"
             } else {
                 ""
             }

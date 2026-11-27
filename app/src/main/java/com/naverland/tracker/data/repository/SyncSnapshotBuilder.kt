@@ -7,6 +7,7 @@ import com.naverland.tracker.data.remote.dto.RemoteArticleItem
 import com.naverland.tracker.util.ArticleIdentityMatcher
 import com.naverland.tracker.util.ListingUnitGrouper
 import com.naverland.tracker.util.TradeStats
+import com.naverland.tracker.util.UnitChangeResolver
 
 /**
  * 오늘 수집한 광고 목록과 직전 기록을 비교해 오늘자 스냅샷(광고별 기록 + 일별 통계)을 만듭니다.
@@ -57,7 +58,7 @@ object SyncSnapshotBuilder {
 
         // 어제의 광고가 같은 번호로 오늘도 이어지고 있는 세대
         val continuingUnitIds = matchOutput.activeResults
-            .filter { it.changeStatus in CONTINUING_STATUSES }
+            .filter { it.changeStatus in UnitChangeResolver.CONTINUING_STATUSES }
             .map { unitIdByArticleNo.getValue(it.item.articleNo) }
             .toHashSet()
 
@@ -68,7 +69,7 @@ object SyncSnapshotBuilder {
             unitIdByArticleNo = unitIdByArticleNo
         )
 
-        val activeEntities = matchOutput.activeResults.map { matched ->
+        val activeAds = matchOutput.activeResults.map { matched ->
             val item = matched.item
             val unitId = unitIdByArticleNo.getValue(item.articleNo)
             val status = when {
@@ -119,26 +120,36 @@ object SyncSnapshotBuilder {
             )
         }
 
-        // 3) 사라진 광고: 같은 세대의 다른 광고가 남아 있으면 "광고 내림", 세대의 광고가 모두 사라졌으면 "종료"
-        val todayUnitIds = activeEntities.map { it.unitId }.toHashSet()
+        // 3) 세대 기준 변동: 세대의 최저 호가를 직전 기록과 비교해 같은 세대의 모든 광고에 기록합니다.
+        val unitChanges = UnitChangeResolver.resolve(activeAds, previousActiveArticles)
+        val activeEntities = activeAds.map { ad ->
+            val change = unitChanges.getValue(ad.unitId)
+            ad.copy(unitChangeStatus = change.status, unitPriceDiffManwon = change.priceDiffManwon)
+        }
+
+        // 4) 사라진 광고: 같은 세대의 다른 광고가 남아 있으면 "광고 내림", 세대의 광고가 모두 사라졌으면 "종료"
         val goneEntities = matchOutput.stillRemovedEntities.map { gone ->
             val unitId = gone.effectiveUnitId
+            // 세대가 오늘도 노출 중이면 그 세대의 오늘 상태를, 아니면 "종료"를 세대 상태로 남깁니다.
+            val continuingUnitChange = unitChanges[unitId]
             gone.copy(
                 id = 0L,
                 date = todayStr,
                 unitId = unitId,
-                changeStatus = if (unitId in todayUnitIds) {
+                changeStatus = if (continuingUnitChange != null) {
                     ArticleSnapshotEntity.CHANGE_AD_WITHDRAWN
                 } else {
                     ArticleSnapshotEntity.CHANGE_REMOVED
                 },
                 previousPriceManwon = gone.priceManwon,
                 priceDiffManwon = 0L,
+                unitChangeStatus = continuingUnitChange?.status ?: ArticleSnapshotEntity.CHANGE_REMOVED,
+                unitPriceDiffManwon = continuingUnitChange?.priceDiffManwon ?: 0L,
                 syncedAt = syncedAt
             )
         }
 
-        // 4) 세대 기준 일별 통계 (전체 + 평형별)
+        // 5) 세대 기준 일별 통계 (전체 + 평형별)
         val activeUnits = ListingUnitGrouper.summarize(activeEntities)
         val removedUnits = ListingUnitGrouper.summarize(
             goneEntities.filter { it.changeStatus == ArticleSnapshotEntity.CHANGE_REMOVED }
@@ -173,12 +184,6 @@ object SyncSnapshotBuilder {
             total = total
         )
     }
-
-    private val CONTINUING_STATUSES = setOf(
-        ArticleSnapshotEntity.CHANGE_UNCHANGED,
-        ArticleSnapshotEntity.CHANGE_PRICE_DOWN,
-        ArticleSnapshotEntity.CHANGE_PRICE_UP
-    )
 
     private fun buildUnitFloorClusterLabels(
         activeResults: List<ArticleIdentityMatcher.MatchedArticleResult>,

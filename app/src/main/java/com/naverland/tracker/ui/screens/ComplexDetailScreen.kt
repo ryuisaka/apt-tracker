@@ -1074,7 +1074,7 @@ private fun ListingUnitCard(unit: ListingUnit, onClick: () -> Unit) {
                     )
                 }
 
-                ChangeStatusBadge(status = unit.status, priceDiffManwon = statusArticle.priceDiffManwon)
+                ChangeStatusBadge(status = unit.status, priceDiffManwon = unit.priceDiffManwon)
             }
 
             // 중개사마다 호가가 다르면 범위를 함께 표시

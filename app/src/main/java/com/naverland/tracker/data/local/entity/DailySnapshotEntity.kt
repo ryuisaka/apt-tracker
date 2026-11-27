@@ -35,9 +35,10 @@ data class DailySnapshotEntity(
     val leaseAvgPriceManwon: Long = 0L,
     val rentMinDepositManwon: Long = 0L,
     val rentMinMonthlyManwon: Long = 0L,
+    // 아래 변동 건수도 세대 기준입니다(세대의 최저 호가를 직전 기록과 비교한 결과).
     val newArticleCount: Int = 0,
     val relistedArticleCount: Int = 0, // 삭제 후 재등록 감지 매물 수
     val removedArticleCount: Int = 0,
-    val priceChangedCount: Int = 0,
+    val priceChangedCount: Int = 0, // 최저 호가가 달라진 세대 수
     val syncedAt: Long = System.currentTimeMillis()
 )
