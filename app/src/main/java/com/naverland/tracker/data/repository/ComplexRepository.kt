@@ -206,7 +206,9 @@ class ComplexRepository(
         startedAt: Long,
         forceReference: Boolean
     ): StoredSync {
-        val todayStr = LocalDate.now().toString() // YYYY-MM-DD
+        // 스냅샷의 날짜는 기기 시간대가 아니라 한국 날짜로 정합니다. 기기 시간대를 쓰면 해외에 있거나
+        // 시간대 설정이 다른 기기에서 같은 날의 수집이 다른 날짜로 기록되어 일별 비교가 어긋납니다.
+        val todayStr = LocalDate.now(SNAPSHOT_ZONE).toString() // YYYY-MM-DD
 
         // 실거래가·공시가격은 요청 수가 많고 자주 바뀌지 않으므로 매번 받지 않습니다.
         val includeReference = ReferenceSyncPolicy.shouldFetch(forceReference, existing, startedAt)
@@ -532,6 +534,12 @@ class ComplexRepository(
 
         // 종료된 매물이 다시 나왔을 때 "재등록"으로 이어 볼 기간. 이보다 오래 전에 종료된 매물과
         // 조건이 같은 새 매물은 재등록이 아니라 신규로 봅니다.
+        /** 스냅샷 날짜의 기준 시간대 (한국 부동산 매물의 "오늘") */
+        private val SNAPSHOT_ZONE: ZoneId = ZoneId.of("Asia/Seoul")
+
+        // 화면에는 최근 100건만 보여주므로 그보다 넉넉히 남기고 오래된 동기화 기록은 지웁니다.
+        private const val SYNC_LOG_KEEP_COUNT = 300
+
         private const val RELIST_LOOKBACK_DAYS = 60L
     }
 }
