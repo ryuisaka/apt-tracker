@@ -288,6 +288,22 @@ interface ComplexDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSyncLog(log: SyncLogEntity): Long
 
+    /** 가장 최근 [keep]건만 남기고 오래된 동기화 기록을 지웁니다. */
+    @Query(
+        """
+        DELETE FROM sync_logs
+        WHERE id NOT IN (SELECT id FROM sync_logs ORDER BY startedAt DESC, id DESC LIMIT :keep)
+        """
+    )
+    suspend fun pruneSyncLogs(keep: Int)
+
+    /** 동기화 기록을 남기고, 기록이 끝없이 쌓이지 않도록 오래된 것을 정리합니다. */
+    @Transaction
+    suspend fun recordSyncLog(log: SyncLogEntity, keep: Int) {
+        insertSyncLog(log)
+        pruneSyncLogs(keep)
+    }
+
     @Transaction
     suspend fun deleteComplexAllData(complexNo: String) {
         deleteArticleSnapshotsForComplex(complexNo)

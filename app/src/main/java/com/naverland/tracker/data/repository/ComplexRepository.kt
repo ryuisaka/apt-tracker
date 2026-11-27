@@ -160,8 +160,9 @@ class ComplexRepository(
             val updated = stored.complex
             if (writesOwnLog) {
                 val count = updated.dealCount + updated.leaseCount + updated.rentCount
-                complexDao.insertSyncLog(
-                    SyncLogEntity(
+                complexDao.recordSyncLog(
+                    keep = SYNC_LOG_KEEP_COUNT,
+                    log = SyncLogEntity(
                         startedAt = startedAt,
                         finishedAt = System.currentTimeMillis(),
                         triggerType = triggerType,
@@ -183,8 +184,9 @@ class ComplexRepository(
                 complexDao.updateSyncStatus(complexNo, "$SYNC_FAILED_PREFIX · $reason")
             }
             if (writesOwnLog) {
-                complexDao.insertSyncLog(
-                    SyncLogEntity(
+                complexDao.recordSyncLog(
+                    keep = SYNC_LOG_KEEP_COUNT,
+                    log = SyncLogEntity(
                         startedAt = startedAt,
                         finishedAt = System.currentTimeMillis(),
                         triggerType = triggerType,
@@ -469,7 +471,7 @@ class ComplexRepository(
                 totalArticlesFetched = totalListings,
                 message = message
             )
-            complexDao.insertSyncLog(log)
+            complexDao.recordSyncLog(log, SYNC_LOG_KEEP_COUNT)
             SyncRunResult(log = log, alerts = alerts)
         }
     }
@@ -532,14 +534,14 @@ class ComplexRepository(
         private const val BETWEEN_COMPLEX_DELAY_MS = 1_000L
         private const val SUSPICIOUS_EMPTY_THRESHOLD = 10
 
-        // 종료된 매물이 다시 나왔을 때 "재등록"으로 이어 볼 기간. 이보다 오래 전에 종료된 매물과
-        // 조건이 같은 새 매물은 재등록이 아니라 신규로 봅니다.
         /** 스냅샷 날짜의 기준 시간대 (한국 부동산 매물의 "오늘") */
         private val SNAPSHOT_ZONE: ZoneId = ZoneId.of("Asia/Seoul")
 
         // 화면에는 최근 100건만 보여주므로 그보다 넉넉히 남기고 오래된 동기화 기록은 지웁니다.
         private const val SYNC_LOG_KEEP_COUNT = 300
 
+        // 종료된 매물이 다시 나왔을 때 "재등록"으로 이어 볼 기간. 이보다 오래 전에 종료된 매물과
+        // 조건이 같은 새 매물은 재등록이 아니라 신규로 봅니다.
         private const val RELIST_LOOKBACK_DAYS = 60L
     }
 }
