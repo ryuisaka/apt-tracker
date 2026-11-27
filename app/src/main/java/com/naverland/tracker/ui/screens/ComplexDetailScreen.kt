@@ -82,6 +82,7 @@ import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.local.entity.OfficialPriceEntity
 import com.naverland.tracker.data.local.entity.RealTransactionEntity
+import com.naverland.tracker.data.remote.ReferenceReport
 import com.naverland.tracker.ui.components.DailyArticleCountChart
 import com.naverland.tracker.ui.components.DailyPriceRangeChart
 import com.naverland.tracker.ui.theme.DealBlue
@@ -494,7 +495,7 @@ private fun ReferenceStatusCard(
     isRefreshing: Boolean,
     onRefetch: () -> Unit
 ) {
-    val isProblem = isEmpty && report.isNotBlank() && !report.contains("건 수집")
+    val isProblem = isEmpty && (ReferenceReport.isEmpty(report) || ReferenceReport.isFailed(report))
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (isProblem) {

@@ -105,15 +105,12 @@ class NaverLandRemoteDataSource(
         return try {
             val fetched = block()
             if (fetched.items.isNotEmpty()) {
-                ReferenceOutcome(fetched.items, "$label ${fetched.items.size}건 수집")
+                ReferenceOutcome(fetched.items, ReferenceReport.collected(label, fetched.items.size))
             } else {
-                ReferenceOutcome(
-                    fetched.items,
-                    "$label 0건 — 응답은 받았지만 읽을 항목이 없음. 응답 구조: ${fetched.responseShape}"
-                )
+                ReferenceOutcome(fetched.items, ReferenceReport.empty(label, fetched.responseShape))
             }
         } catch (e: NaverFetchException) {
-            ReferenceOutcome(null, "$label 수집 실패 — ${e.message}")
+            ReferenceOutcome(null, ReferenceReport.failed(label, e.message))
         }
     }
 

@@ -205,15 +205,8 @@ class ComplexRepository(
     ): StoredSync {
         val todayStr = LocalDate.now().toString() // YYYY-MM-DD
 
-        // 실거래가·공시가격은 요청 수가 많고 자주 바뀌지 않으므로 하루에 한 번 정도만 수집합니다.
-        // 단, 직전 부가 정보 수집에 실패했거나 0건이었던 항목이 있으면 다음 동기화 때 바로 다시 시도합니다.
-        val previousReferenceIncomplete = existing != null && (
-            existing.referenceSyncReport.isBlank() ||
-                existing.referenceSyncReport.contains("실패") ||
-                existing.referenceSyncReport.contains("0건")
-            )
-        val includeReference = forceReference || existing == null || previousReferenceIncomplete ||
-            startedAt - existing.lastReferenceSyncedAt >= REFERENCE_REFRESH_INTERVAL_MS
+        // 실거래가·공시가격은 요청 수가 많고 자주 바뀌지 않으므로 매번 받지 않습니다.
+        val includeReference = ReferenceSyncPolicy.shouldFetch(forceReference, existing, startedAt)
 
         val bundle = remoteDataSource.fetchComplexBundle(complexNo, includeReference)
         val overview = bundle.overview
@@ -494,7 +487,6 @@ class ComplexRepository(
         private val MANUAL_TRIGGERS = setOf(TRIGGER_MANUAL, TRIGGER_MANUAL_ADD)
         private val SINGLE_SYNC_LOGGED_TRIGGERS = setOf(TRIGGER_MANUAL, TRIGGER_MANUAL_ADD, TRIGGER_INITIAL)
 
-        private const val REFERENCE_REFRESH_INTERVAL_MS = 20L * 60 * 60 * 1000
         private const val SYNC_FAILED_PREFIX = "수집 실패"
         private const val BETWEEN_COMPLEX_DELAY_MS = 1_000L
         private const val SUSPICIOUS_EMPTY_THRESHOLD = 10

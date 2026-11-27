@@ -11,6 +11,7 @@ import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.local.entity.OfficialPriceEntity
 import com.naverland.tracker.data.local.entity.RealTransactionEntity
 import com.naverland.tracker.data.remote.NaverLandResponseParser
+import com.naverland.tracker.data.remote.ReferenceReport
 import android.net.Uri
 import com.naverland.tracker.util.CsvExporter
 import com.naverland.tracker.util.ListingUnit
@@ -442,7 +443,7 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
             try {
                 val updated = repository.syncSingleComplex(complexNo = no, forceReference = forceReference)
                 _statusToast.value = if (forceReference && updated.referenceSyncReport.isNotBlank()) {
-                    updated.referenceSyncReport.lineSequence().joinToString(" · ") { it.substringBefore(" — ") }
+                    updated.referenceSyncReport.lineSequence().joinToString(" · ") { ReferenceReport.headline(it) }
                 } else {
                     "방금 동기화했습니다."
                 }
