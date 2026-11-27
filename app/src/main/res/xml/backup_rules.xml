@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11 이하의 자동 백업 규칙.
+  매물 기록(DB)과 설정은 백업하고, 네이버 접속 세션(토큰·쿠키)만 제외합니다.
+  세션은 다른 기기에서 쓸 값이 아니며, 없으면 앱이 다음 요청 때 새로 받습니다.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="naver_land_session.xml" />
+    <!-- 세션을 받아 오는 WebView 의 쿠키·저장소 -->
+    <exclude domain="root" path="app_webview" />
+</full-backup-content>

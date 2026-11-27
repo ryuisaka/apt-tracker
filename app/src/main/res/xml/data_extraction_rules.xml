@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12 이상의 클라우드 백업·기기 이전 규칙. 내용은 backup_rules.xml 과 같습니다.
+  매물 기록(DB)과 설정은 포함하고, 네이버 접속 세션(토큰·쿠키)만 제외합니다.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="naver_land_session.xml" />
+        <exclude domain="root" path="app_webview" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="naver_land_session.xml" />
+        <exclude domain="root" path="app_webview" />
+    </device-transfer>
+</data-extraction-rules>

@@ -21,6 +21,23 @@ class SyncPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("naver_land_sync_prefs", Context.MODE_PRIVATE)
 
+    // 네이버 접속 세션(토큰·쿠키)은 설정과 다른 파일에 둡니다.
+    // 이 파일은 클라우드 백업·기기 이전 대상에서 제외되어 있습니다(res/xml 의 백업 규칙).
+    // 세션은 다른 기기에서 쓸 값이 아니고, 없으면 다음 요청 때 자동으로 새로 받습니다.
+    private val sessionPrefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(SESSION_PREFS_NAME, Context.MODE_PRIVATE)
+
+    init {
+        // 예전 버전이 설정 파일에 함께 저장해 둔 세션 값은 지웁니다.
+        if (prefs.contains(KEY_BEARER_TOKEN) || prefs.contains(KEY_COOKIE_HEADER)) {
+            prefs.edit()
+                .remove(KEY_BEARER_TOKEN)
+                .remove(KEY_BEARER_TOKEN_AT)
+                .remove(KEY_COOKIE_HEADER)
+                .apply()
+        }
+    }
+
     private val _settingsFlow = MutableStateFlow(readState())
     val settingsFlow: StateFlow<SyncSettingsState> = _settingsFlow.asStateFlow()
 
@@ -89,19 +106,19 @@ class SyncPreferences(context: Context) {
     }
 
     var cachedBearerToken: String
-        get() = prefs.getString(KEY_BEARER_TOKEN, "") ?: ""
-        set(value) = prefs.edit()
+        get() = sessionPrefs.getString(KEY_BEARER_TOKEN, "") ?: ""
+        set(value) = sessionPrefs.edit()
             .putString(KEY_BEARER_TOKEN, value)
             .putLong(KEY_BEARER_TOKEN_AT, System.currentTimeMillis())
             .apply()
 
     /** 현재 토큰을 발급받은 시각. 토큰이 없으면 0. */
     val bearerTokenObtainedAt: Long
-        get() = if (cachedBearerToken.isBlank()) 0L else prefs.getLong(KEY_BEARER_TOKEN_AT, 0L)
+        get() = if (cachedBearerToken.isBlank()) 0L else sessionPrefs.getLong(KEY_BEARER_TOKEN_AT, 0L)
 
     var cachedCookieHeader: String
-        get() = prefs.getString(KEY_COOKIE_HEADER, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_COOKIE_HEADER, value).apply()
+        get() = sessionPrefs.getString(KEY_COOKIE_HEADER, "") ?: ""
+        set(value) = sessionPrefs.edit().putString(KEY_COOKIE_HEADER, value).apply()
 
     /** 최초 실행 시 예시 단지를 한 번 등록했는지 (또는 사용자가 이미 다른 단지를 등록했는지) */
     var isDefaultComplexHandled: Boolean
@@ -114,6 +131,9 @@ class SyncPreferences(context: Context) {
         set(value) = prefs.edit().putLong(KEY_LAST_FULL_SYNC_AT, value).apply()
 
     companion object {
+        // 백업 규칙(res/xml/backup_rules.xml, data_extraction_rules.xml)의 파일 이름과 같아야 합니다.
+        private const val SESSION_PREFS_NAME = "naver_land_session"
+
         private const val KEY_AUTO_SYNC_ENABLED = "auto_sync_enabled"
         private const val KEY_SYNC_HOUR = "sync_hour"
         private const val KEY_SYNC_MINUTE = "sync_minute"
