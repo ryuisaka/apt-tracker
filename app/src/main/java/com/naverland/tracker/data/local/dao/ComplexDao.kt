@@ -312,4 +312,58 @@ interface ComplexDao {
         deleteOfficialPricesForComplex(complexNo)
         deleteComplex(complexNo)
     }
+
+    // --- 백업 · 복원 ---
+    @Query("SELECT COUNT(*) FROM complexes")
+    suspend fun countComplexes(): Int
+
+    @Query("SELECT COUNT(DISTINCT date) FROM daily_snapshots")
+    suspend fun countSnapshotDays(): Int
+
+    @Query("SELECT MIN(date) FROM daily_snapshots")
+    suspend fun getFirstSnapshotDate(): String?
+
+    @Query("SELECT MAX(date) FROM daily_snapshots")
+    suspend fun getLastSnapshotDate(): String?
+
+    @Query("SELECT * FROM real_transactions WHERE complexNo = :complexNo")
+    suspend fun getRealTransactions(complexNo: String): List<RealTransactionEntity>
+
+    @Query("SELECT * FROM official_prices WHERE complexNo = :complexNo")
+    suspend fun getOfficialPrices(complexNo: String): List<OfficialPriceEntity>
+
+    @Query("SELECT * FROM sync_logs ORDER BY id ASC")
+    suspend fun getAllSyncLogs(): List<SyncLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSyncLogs(logs: List<SyncLogEntity>)
+
+    @Query("DELETE FROM complexes")
+    suspend fun deleteAllComplexes()
+
+    @Query("DELETE FROM daily_snapshots")
+    suspend fun deleteAllDailySnapshots()
+
+    @Query("DELETE FROM article_snapshots")
+    suspend fun deleteAllArticleSnapshots()
+
+    @Query("DELETE FROM real_transactions")
+    suspend fun deleteAllRealTransactions()
+
+    @Query("DELETE FROM official_prices")
+    suspend fun deleteAllOfficialPrices()
+
+    @Query("DELETE FROM sync_logs")
+    suspend fun deleteAllSyncLogs()
+
+    /** 모든 기록을 지웁니다. 백업에서 복원할 때 같은 트랜잭션 안에서 새 기록을 넣기 직전에만 씁니다. */
+    @Transaction
+    suspend fun deleteEverything() {
+        deleteAllArticleSnapshots()
+        deleteAllDailySnapshots()
+        deleteAllRealTransactions()
+        deleteAllOfficialPrices()
+        deleteAllSyncLogs()
+        deleteAllComplexes()
+    }
 }

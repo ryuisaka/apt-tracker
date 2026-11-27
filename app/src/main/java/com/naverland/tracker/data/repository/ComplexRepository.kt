@@ -2,6 +2,8 @@ package com.naverland.tracker.data.repository
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.naverland.tracker.data.backup.BackupSummary
+import com.naverland.tracker.data.backup.DatabaseBackupManager
 import com.naverland.tracker.data.local.SyncPreferences
 import com.naverland.tracker.data.local.dao.ComplexDao
 import com.naverland.tracker.data.local.entity.ArticleSnapshotEntity
@@ -30,6 +32,8 @@ import com.naverland.tracker.util.ListingUnit
 import com.naverland.tracker.util.UnitHistoryBuilder
 import com.naverland.tracker.util.UnitHistoryPoint
 import kotlinx.coroutines.flow.map
+import java.io.InputStream
+import java.io.OutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -38,11 +42,13 @@ import java.time.ZonedDateTime
 class ComplexRepository(
     private val complexDao: ComplexDao,
     private val remoteDataSource: NaverLandRemoteDataSource,
-    private val syncPreferences: SyncPreferences
+    private val syncPreferences: SyncPreferences,
+    private val backupManager: DatabaseBackupManager
 ) {
     private val gson = Gson()
 
     // 알람·WorkManager·수동 실행이 겹쳐도 동기화는 한 번에 하나만 실행합니다.
+    // 기록을 통째로 읽거나 바꾸는 백업·복원도 같은 잠금 아래에서 합니다.
     private val syncMutex = Mutex()
 
     fun observeAllComplexes(): Flow<List<ComplexEntity>> = complexDao.observeAllComplexes()
@@ -510,6 +516,49 @@ class ComplexRepository(
         for (date in complexDao.getArticleSnapshotDates(complexNo)) {
             out.append(CsvExporter.articleSnapshotRows(complexDao.getArticleSnapshotsByDate(complexNo, date)))
         }
+    }
+
+    // --- 기록 백업 · 복원 ---
+
+    /** 휴대폰 자동 백업에 실리는 사본의 상태 */
+    val autoBackupState = backupManager.autoBackupState
+
+    /** 현재 기록 전체를 백업 파일 형식으로 [out] 에 씁니다. */
+    suspend fun writeBackup(out: OutputStream): BackupSummary = withContext(Dispatchers.IO) {
+        val file = backupManager.newExportTempFile()
+        try {
+            // 기록을 읽는 동안만 잠그고, 느릴 수 있는 저장 위치(드라이브 등)로 보내는 것은 잠금 밖에서 합니다.
+            val summary = syncMutex.withLock { backupManager.createBackupFile(file) }
+            file.inputStream().use { it.copyTo(out) }
+            summary
+        } finally {
+            file.delete()
+        }
+    }
+
+    /**
+     * [input] 의 백업 파일을 복원할 수 있는지 확인하고 내용을 요약해 돌려줍니다. 현재 기록은 바뀌지 않습니다.
+     * 이어서 [restoreStagedBackup] 또는 [discardStagedBackup] 을 부릅니다.
+     */
+    suspend fun stageBackup(input: InputStream): BackupSummary = backupManager.stage(input)
+
+    suspend fun discardStagedBackup() = backupManager.discardStaged()
+
+    /** [stageBackup] 으로 확인해 둔 백업으로 현재 기록을 통째로 바꿉니다. */
+    suspend fun restoreStagedBackup(): BackupSummary = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val summary = backupManager.applyStaged()
+            onRecordsReplaced()
+            summary
+        }
+    }
+
+    /** 기록이 백업의 것으로 바뀐 뒤, 기록에 딸린 상태를 맞춥니다. */
+    private fun onRecordsReplaced() {
+        // 백업 시점 이후의 날짜가 비어 있을 수 있으므로, 다음 자동 동기화가 "오늘은 이미 했다"고 건너뛰지 않게 합니다.
+        syncPreferences.lastFullSyncSucceededAt = 0L
+        // 기록을 복원했으면 예시 단지를 새로 넣을 이유가 없습니다.
+        syncPreferences.isDefaultComplexHandled = true
     }
 
     companion object {

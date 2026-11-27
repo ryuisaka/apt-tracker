@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -40,6 +43,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -62,6 +66,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.naverland.tracker.data.backup.AutoBackupState
+import com.naverland.tracker.data.backup.BackupFormat
+import com.naverland.tracker.data.backup.BackupSummary
 import com.naverland.tracker.data.local.entity.SyncLogEntity
 import com.naverland.tracker.ui.theme.NaverGreen
 import com.naverland.tracker.ui.viewmodel.MainViewModel
@@ -79,6 +86,25 @@ fun SyncSettingsScreen(
     val syncLogs by viewModel.syncLogs.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val alertSettings by viewModel.alertSettings.collectAsState()
+    val backupState by viewModel.backupState.collectAsState()
+    val autoBackupState by viewModel.autoBackupState.collectAsState()
+
+    // 백업 파일의 위치는 시스템 저장·열기 창에서 고릅니다. 거기서 Google Drive 를 고르면 드라이브에 저장됩니다.
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(BackupFormat.MIME_TYPE)
+    ) { uri -> if (uri != null) viewModel.exportBackup(uri) }
+    // 저장 위치에 따라 파일 종류가 다르게 표시되므로 종류로 거르지 않고, 고른 뒤에 내용을 확인합니다.
+    val backupRestoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.readBackupForRestore(uri) }
+
+    backupState.pendingRestore?.let { summary ->
+        RestoreConfirmDialog(
+            summary = summary,
+            onConfirm = { viewModel.confirmRestore() },
+            onDismiss = { viewModel.cancelRestore() }
+        )
+    }
 
     var tempHour by remember(settings.syncHour) { mutableIntStateOf(settings.syncHour) }
     var tempMinute by remember(settings.syncMinute) { mutableIntStateOf(settings.syncMinute) }
@@ -273,6 +299,16 @@ fun SyncSettingsScreen(
                 )
             }
 
+            // 기록 백업 · 복원
+            item {
+                BackupCard(
+                    state = backupState,
+                    autoBackup = autoBackupState,
+                    onExport = { backupExportLauncher.launch(viewModel.suggestedBackupFileName()) },
+                    onRestore = { backupRestoreLauncher.launch(arrayOf("*/*")) }
+                )
+            }
+
             // 3. 동기화 실행 로그 히스토리
             item {
                 Text(
@@ -415,6 +451,165 @@ private fun ListingAlertCard(
             }
         }
     }
+}
+
+/**
+ * 기록 전체를 파일 하나로 내보내고, 그 파일에서 다시 불러옵니다.
+ * 아래쪽에는 휴대폰 자동 백업(구글 백업)에 실리는 사본의 상태를 보여줍니다.
+ */
+@Composable
+private fun BackupCard(
+    state: MainViewModel.BackupUiState,
+    autoBackup: AutoBackupState,
+    onExport: () -> Unit,
+    onRestore: () -> Unit
+) {
+    val copyTimeFormat = remember { SimpleDateFormat("MM.dd HH:mm", Locale.KOREA) }
+    val busy = state.running != null
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "기록 백업",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "관심 단지와 그동안 쌓인 기록 전체를 파일 하나로 저장합니다. " +
+                    "저장 위치로 Google Drive를 고르면 드라이브에 올라갑니다. 알림·동기화 설정은 담기지 않습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onExport,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("백업 파일 만들기")
+                }
+                OutlinedButton(
+                    onClick = onRestore,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("백업에서 복원")
+                }
+            }
+
+            val progressText = when (state.running) {
+                MainViewModel.BackupTask.EXPORTING -> "백업 파일을 만드는 중…"
+                MainViewModel.BackupTask.READING -> "백업 파일을 확인하는 중…"
+                MainViewModel.BackupTask.RESTORING -> "백업에서 복원하는 중…"
+                null -> null
+            }
+            val resultText = progressText ?: state.message
+            if (resultText != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = resultText,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (state.isError && !busy) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 12.dp),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+
+            Text(
+                text = "휴대폰 자동 백업",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = when {
+                    autoBackup.tooLarge ->
+                        "기록이 커져 자동 백업 한도(25MB)에 넣지 못했습니다. 백업 파일을 직접 만들어 보관하세요."
+                    autoBackup.copyExists ->
+                        "백업용 사본 ${copyTimeFormat.format(Date(autoBackup.updatedAtMillis))} 갱신 · " +
+                            "${formatFileSize(autoBackup.sizeBytes)}\n" +
+                            "휴대폰의 구글 백업이 켜져 있으면, 앱을 다시 설치하거나 휴대폰을 바꿨을 때 " +
+                            "이 사본에서 자동으로 복원됩니다."
+                    else -> "백업용 사본은 다음 동기화 때 만들어집니다."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (autoBackup.tooLarge) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+        }
+    }
+}
+
+private fun formatFileSize(bytes: Long): String = when {
+    bytes >= 1024 * 1024 -> String.format(Locale.KOREA, "%.1fMB", bytes / (1024.0 * 1024.0))
+    else -> String.format(Locale.KOREA, "%dKB", (bytes + 1023) / 1024)
+}
+
+/** 고른 백업의 내용을 보여주고, 현재 기록을 그것으로 바꿀지 확인받습니다. */
+@Composable
+private fun RestoreConfirmDialog(
+    summary: BackupSummary,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("이 백업으로 복원할까요?") },
+        text = {
+            Column {
+                Text(
+                    text = summary.describeCounts(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                // 기간과 단지 이름은 길어질 수 있어 한 줄씩 따로 보여줍니다.
+                listOf(summary.describePeriod(), summary.describeNames())
+                    .filter { it.isNotEmpty() }
+                    .forEach { line ->
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "복원하면 지금 앱에 있는 관심 단지와 기록은 모두 지워지고 백업의 내용으로 바뀝니다. " +
+                        "되돌릴 수 없습니다.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("복원", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("취소") }
+        }
+    )
 }
 
 /**

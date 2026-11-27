@@ -1,6 +1,7 @@
 package com.naverland.tracker
 
 import android.app.Application
+import com.naverland.tracker.data.backup.DatabaseBackupManager
 import com.naverland.tracker.data.local.AppDatabase
 import com.naverland.tracker.data.local.SyncPreferences
 import com.naverland.tracker.data.remote.NaverLandRemoteDataSource
@@ -45,7 +46,8 @@ class NaverLandTrackerApp : Application() {
         repository = ComplexRepository(
             complexDao = database.complexDao(),
             remoteDataSource = remoteDataSource,
-            syncPreferences = syncPreferences
+            syncPreferences = syncPreferences,
+            backupManager = DatabaseBackupManager(this, database)
         )
         syncScheduleManager = SyncScheduleManager(this, syncPreferences)
 

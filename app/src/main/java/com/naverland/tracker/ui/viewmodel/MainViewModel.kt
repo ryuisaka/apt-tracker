@@ -1,9 +1,14 @@
 package com.naverland.tracker.ui.viewmodel
 
 import android.app.Application
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.naverland.tracker.NaverLandTrackerApp
+import com.naverland.tracker.data.backup.AutoBackupState
+import com.naverland.tracker.data.backup.BackupFormat
+import com.naverland.tracker.data.backup.BackupSummary
 import com.naverland.tracker.data.local.SyncSettingsState
 import com.naverland.tracker.data.local.entity.ComplexEntity
 import com.naverland.tracker.data.local.entity.SyncLogEntity
@@ -12,6 +17,7 @@ import com.naverland.tracker.data.repository.ComplexRepository
 import com.naverland.tracker.util.AlertSettings
 import com.naverland.tracker.util.NaverLandUrlParser
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +26,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.time.LocalDateTime
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -202,6 +211,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun canScheduleExactAlarms(): Boolean = scheduleManager.canScheduleExactAlarms()
+
+    // --- 기록 백업 · 복원 ---
+    enum class BackupTask { EXPORTING, READING, RESTORING }
+
+    data class BackupUiState(
+        val running: BackupTask? = null,
+        val message: String? = null,
+        val isError: Boolean = false,
+        /** 사용자가 고른 백업의 내용. 값이 있으면 복원할지 묻는 창을 띄웁니다. */
+        val pendingRestore: BackupSummary? = null
+    )
+
+    private val _backupState = MutableStateFlow(BackupUiState())
+    val backupState: StateFlow<BackupUiState> = _backupState.asStateFlow()
+
+    val autoBackupState: StateFlow<AutoBackupState> = repository.autoBackupState
+
+    fun suggestedBackupFileName(): String = BackupFormat.fileName(LocalDateTime.now())
+
+    /** 사용자가 저장 창에서 고른 위치([uri])에 백업 파일을 씁니다. */
+    fun exportBackup(uri: Uri) {
+        if (_backupState.value.running != null) return
+        viewModelScope.launch {
+            _backupState.value = BackupUiState(running = BackupTask.EXPORTING)
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    val stream = app.contentResolver.openOutputStream(uri)
+                        ?: throw IOException("파일을 열 수 없습니다")
+                    stream.use { repository.writeBackup(it) }
+                }
+                _backupState.value = BackupUiState(message = "백업 파일을 만들었습니다 · ${summary.describe()}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 저장 창이 미리 만들어 둔 빈 파일이 백업처럼 남지 않게 지웁니다.
+                withContext(Dispatchers.IO) {
+                    try {
+                        DocumentsContract.deleteDocument(app.contentResolver, uri)
+                    } catch (_: Exception) {
+                    }
+                }
+                _backupState.value = BackupUiState(message = "백업 실패: ${e.message}", isError = true)
+            }
+        }
+    }
+
+    /** 사용자가 고른 파일([uri])을 읽어 복원할 수 있는 백업인지 확인합니다. 기록은 아직 바뀌지 않습니다. */
+    fun readBackupForRestore(uri: Uri) {
+        if (_backupState.value.running != null) return
+        viewModelScope.launch {
+            _backupState.value = BackupUiState(running = BackupTask.READING)
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    val stream = app.contentResolver.openInputStream(uri)
+                        ?: throw IOException("파일을 열 수 없습니다")
+                    stream.use { repository.stageBackup(it) }
+                }
+                _backupState.value = BackupUiState(pendingRestore = summary)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _backupState.value = BackupUiState(message = "복원할 수 없습니다: ${e.message}", isError = true)
+            }
+        }
+    }
+
+    fun confirmRestore() {
+        if (_backupState.value.running != null || _backupState.value.pendingRestore == null) return
+        viewModelScope.launch {
+            _backupState.value = BackupUiState(running = BackupTask.RESTORING)
+            try {
+                val summary = repository.restoreStagedBackup()
+                _backupState.value = BackupUiState(message = "백업에서 복원했습니다 · ${summary.describe()}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _backupState.value = BackupUiState(message = "복원 실패: ${e.message}", isError = true)
+            }
+        }
+    }
+
+    fun cancelRestore() {
+        if (_backupState.value.running != null || _backupState.value.pendingRestore == null) return
+        viewModelScope.launch {
+            // 풀어 둔 파일을 다 지울 때까지는 다른 백업을 고르지 못하게 합니다(새로 고른 것을 지우지 않도록).
+            _backupState.value = BackupUiState(running = BackupTask.READING)
+            try {
+                repository.discardStagedBackup()
+            } finally {
+                _backupState.value = BackupUiState()
+            }
+        }
+    }
 
     companion object {
         private const val SEARCH_DEBOUNCE_MS = 400L

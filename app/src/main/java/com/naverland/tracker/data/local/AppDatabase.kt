@@ -23,7 +23,7 @@ import com.naverland.tracker.data.local.entity.SyncLogEntity
         OfficialPriceEntity::class,
         SyncLogEntity::class
     ],
-    version = 6,
+    version = AppDatabase.SCHEMA_VERSION,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -60,24 +60,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        const val DATABASE_NAME = "naver_land_tracker.db"
+
+        /** 현재 스키마 버전. 올릴 때는 Migration 을 함께 추가합니다. */
+        const val SCHEMA_VERSION = 6
+
+        /** 이보다 오래된 버전의 파일은 이력을 버리고 새로 만들기 때문에 백업으로도 받지 않습니다. */
+        const val OLDEST_MIGRATABLE_VERSION = 4
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "naver_land_tracker.db"
-                )
-                    // v1~v3 는 샘플(가짜) 데이터가 섞여 저장되던 시험판 스키마라 이력을 버리고 새로 시작합니다.
-                    // v4 부터는 누적 이력을 보존해야 하므로, 스키마를 바꿀 때는 반드시
-                    // Migration 을 작성해 addMigrations(...) 로 등록하세요. (없으면 실행 시 예외 발생)
-                    .fallbackToDestructiveMigrationFrom(1, 2, 3)
-                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
-                    .build()
-                    .also { INSTANCE = it }
+                INSTANCE ?: build(context, DATABASE_NAME).also { INSTANCE = it }
             }
+        }
+
+        /**
+         * [name] 파일을 앱 DB 와 같은 스키마·마이그레이션으로 엽니다.
+         * 백업에서 꺼낸 파일을 읽을 때도 이것을 써서, 예전 버전의 백업이 같은 경로로 올라오게 합니다.
+         * [callback] 으로는 파일이 새로 만들어지거나 비워졌는지 알 수 있습니다.
+         */
+        fun build(context: Context, name: String, callback: Callback? = null): AppDatabase {
+            return Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
+                .apply { if (callback != null) addCallback(callback) }
+                // v1~v3 는 샘플(가짜) 데이터가 섞여 저장되던 시험판 스키마라 이력을 버리고 새로 시작합니다.
+                // v4 부터는 누적 이력을 보존해야 하므로, 스키마를 바꿀 때는 반드시
+                // Migration 을 작성해 addMigrations(...) 로 등록하세요. (없으면 실행 시 예외 발생)
+                .fallbackToDestructiveMigrationFrom(1, 2, 3)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
+                .build()
         }
     }
 }
