@@ -398,11 +398,13 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
                     val stream = app.contentResolver.openOutputStream(uri)
                         ?: throw IOException("파일을 열 수 없습니다")
                     // 기록을 문자열 하나로 만들지 않고 파일에 바로 이어 씁니다.
-                    stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    stream.use { output ->
+                        val writer = output.bufferedWriter(Charsets.UTF_8)
                         when (kind) {
                             ExportKind.DAILY -> repository.exportDailySnapshotsCsv(no, writer)
                             ExportKind.ARTICLES -> repository.exportArticleSnapshotsCsv(no, writer)
                         }
+                        writer.flush()
                     }
                 }
                 _statusToast.value = "CSV 파일로 저장했습니다."
