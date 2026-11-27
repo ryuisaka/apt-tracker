@@ -157,4 +157,28 @@ class HistoryAlertCsvTest {
         assertEquals(3, dailyLines.size)
         assertTrue("같은 날짜에서는 전체 집계가 먼저", dailyLines[1].startsWith("2026-11-10,전체,5,0,0,9"))
     }
+
+    @Test
+    fun csv_keepsFormulaLikeTextAsTextButLeavesNumbersAlone() {
+        assertEquals("'=급매= 올수리", CsvExporter.neutralizeFormula("=급매= 올수리"))
+        assertEquals("'-입주협의-", CsvExporter.neutralizeFormula("-입주협의-"))
+        assertEquals("'+확장", CsvExporter.neutralizeFormula("+확장"))
+        assertEquals("'@문의", CsvExporter.neutralizeFormula("@문의"))
+        assertEquals("남향 올수리", CsvExporter.neutralizeFormula("남향 올수리"))
+        assertEquals("", CsvExporter.neutralizeFormula(""))
+
+        val csv = CsvExporter.articleSnapshotsCsv(
+            listOf(
+                row(
+                    "2026-11-10", "1", 118000L,
+                    status = ArticleSnapshotEntity.CHANGE_PRICE_DOWN,
+                    diff = -2000L,
+                    desc = "=급매=, 올수리"
+                )
+            )
+        )
+        val line = csv.trimEnd().split("\r\n")[1]
+        assertTrue("설명은 글자로 보호", line.endsWith("\"'=급매=, 올수리\""))
+        assertTrue("음수 변동액은 숫자 그대로", line.contains(",-2000,"))
+    }
 }

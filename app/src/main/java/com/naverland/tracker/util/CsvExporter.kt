@@ -64,10 +64,29 @@ object CsvExporter {
         val sb = StringBuilder()
         sb.append(header.joinToString(",") { escape(it) }).append("\r\n")
         rows.forEach { row ->
-            sb.append(row.joinToString(",") { escape(it?.toString().orEmpty()) }).append("\r\n")
+            sb.append(row.joinToString(",") { cell(it) }).append("\r\n")
         }
         return sb.toString()
     }
+
+    /** 숫자는 그대로(음수 변동액 포함), 글자 값은 수식으로 읽히지 않게 보호한 뒤 기록합니다. */
+    private fun cell(value: Any?): String = when (value) {
+        null -> ""
+        is Number -> value.toString()
+        else -> escape(neutralizeFormula(value.toString()))
+    }
+
+    /**
+     * 표 계산 프로그램은 `=`, `+`, `-`, `@` 로 시작하는 칸을 수식으로 해석합니다.
+     * 중개사 설명("=급매=", "-올수리-" 등)이 오류(#NAME?)로 보이거나 수식으로 실행되지 않도록
+     * 그런 글자 값 앞에 작은따옴표를 붙여 글자로 읽히게 합니다.
+     */
+    fun neutralizeFormula(text: String): String {
+        val first = text.firstOrNull() ?: return text
+        return if (first in FORMULA_TRIGGERS) "'$text" else text
+    }
+
+    private val FORMULA_TRIGGERS = setOf('=', '+', '-', '@', '\t', '\r')
 
     /** 쉼표·따옴표·줄바꿈이 있는 값은 따옴표로 감싸고, 값 안의 따옴표는 두 번 씁니다. */
     fun escape(value: String): String {
