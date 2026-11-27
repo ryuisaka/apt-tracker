@@ -7,7 +7,7 @@ import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 object CsvExporter {
 
     /** Excel 이 한글을 깨지 않고 열도록 파일 맨 앞에 붙이는 UTF-8 BOM */
-    const val UTF8_BOM = "﻿"
+    const val UTF8_BOM = "\uFEFF"
 
     fun dailySnapshotsCsv(snapshots: List<DailySnapshotEntity>): String {
         val header = listOf(
