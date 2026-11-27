@@ -13,7 +13,9 @@ object ReferenceReport {
     private const val EMPTY_SUFFIX = " 0건"
     private const val FAILED_SUFFIX = " 수집 실패"
 
-    fun collected(label: String, count: Int): String = "$label ${count}건 수집"
+    /** @param note 수집 범위에 대해 덧붙일 말(예: "84개 동 중 40개 동"). 없으면 빈 문자열. */
+    fun collected(label: String, count: Int, note: String = ""): String =
+        if (note.isBlank()) "$label ${count}건 수집" else "$label ${count}건 수집 ($note)"
 
     fun empty(label: String, responseShape: String): String =
         "$label 0건${DETAIL_SEPARATOR}응답은 받았지만 읽을 항목이 없음. 응답 구조: $responseShape"

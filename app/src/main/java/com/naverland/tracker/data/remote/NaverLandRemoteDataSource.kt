@@ -89,8 +89,11 @@ class NaverLandRemoteDataSource(
         )
     }
 
-    /** 부가 정보 수집 결과: 읽어낸 항목과, 응답에서 아무것도 못 읽었을 때 보여줄 응답 구조 */
-    private class Fetched<T>(val items: List<T>, val responseShape: String)
+    /**
+     * 부가 정보 수집 결과: 읽어낸 항목과, 응답에서 아무것도 못 읽었을 때 보여줄 응답 구조.
+     * note 는 수집 범위에 대해 덧붙일 말(예: 일부 동만 수집)입니다.
+     */
+    private class Fetched<T>(val items: List<T>, val responseShape: String, val note: String = "")
 
     private class ReferenceOutcome<T>(val items: List<T>?, val report: String)
 
@@ -105,7 +108,10 @@ class NaverLandRemoteDataSource(
         return try {
             val fetched = block()
             if (fetched.items.isNotEmpty()) {
-                ReferenceOutcome(fetched.items, ReferenceReport.collected(label, fetched.items.size))
+                ReferenceOutcome(
+                    fetched.items,
+                    ReferenceReport.collected(label, fetched.items.size, fetched.note)
+                )
             } else {
                 ReferenceOutcome(fetched.items, ReferenceReport.empty(label, fetched.responseShape))
             }
@@ -253,9 +259,11 @@ class NaverLandRemoteDataSource(
                 if (firstShape == null) firstShape = JsonShape.describe(json)
                 result.addAll(NaverLandResponseParser.parseOfficialPrices(json, dong.dongName, overview))
             } catch (e: NaverFetchException) {
+                // 특정 동(상가동 등)에 공시가격이 없어 나는 404 만 건너뜁니다.
+                // 그 밖의 오류(네트워크·인증·요청 제한)는 수집 전체를 실패로 돌립니다. 여기서 멈추고
+                // 그때까지 받은 동만 돌려주면, 일부 동만 든 결과가 기존의 온전한 데이터를 덮어쓰게 됩니다.
+                if (e.reason != FetchFailureReason.NOT_FOUND) throw e
                 lastError = e
-                // 네트워크·인증·요청제한 오류는 즉시 중단하고, 특정 동(상가동 등)의 404 만 다음 동으로 진행합니다.
-                if (e.reason != FetchFailureReason.NOT_FOUND) break
             }
             delay(REFERENCE_REQUEST_DELAY_MS)
         }
@@ -284,7 +292,13 @@ class NaverLandRemoteDataSource(
             firstShape != null -> "(동별 공시가격) $firstShape"
             else -> "(동 목록) " + JsonShape.describe(dongJson)
         }
-        return Fetched(result, shapeReport)
+        // 동이 많은 단지는 요청 수를 줄이려고 앞쪽 동만 받습니다. 전부가 아님을 결과에 밝혀 둡니다.
+        val note = if (dongs.size > MAX_OFFICIAL_PRICE_DONGS) {
+            "${dongs.size}개 동 중 ${MAX_OFFICIAL_PRICE_DONGS}개 동"
+        } else {
+            ""
+        }
+        return Fetched(result, shapeReport, note)
     }
 
     // ---------------------------------------------------------------------------------------

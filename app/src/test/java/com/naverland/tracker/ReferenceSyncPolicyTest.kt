@@ -36,6 +36,16 @@ class ReferenceSyncPolicyTest {
     }
 
     @Test
+    fun collectedResultWithScopeNote_isStillComplete() {
+        val partialScope = ReferenceReport.collected("공시가격", 3200, "84개 동 중 40개 동")
+
+        assertEquals("공시가격 3200건 수집 (84개 동 중 40개 동)", partialScope)
+        assertFalse(ReferenceReport.isEmpty(partialScope))
+        assertFalse(ReferenceReport.isFailed(partialScope))
+        assertFalse(ReferenceReport.isIncomplete(ReferenceReport.collected("실거래가", 447) + "\n" + partialScope))
+    }
+
+    @Test
     fun emptyFailedAndMissingResults_areIncomplete() {
         val empty = ReferenceReport.empty("공시가격", "{buildingList:[{dongNo}]}")
         val failed = ReferenceReport.failed("공시가격", "네이버 부동산이 요청을 일시 제한했습니다 (HTTP 429)")
