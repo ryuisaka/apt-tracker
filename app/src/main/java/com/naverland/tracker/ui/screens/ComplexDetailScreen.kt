@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -1286,26 +1287,34 @@ private fun ChangeStatusBadge(status: String, priceDiffManwon: Long) {
 
 @Composable
 private fun DailyTrendsTab(snapshots: List<DailySnapshotEntity>) {
+    // 최신 날짜가 위로 오도록 표시
+    val rows = remember(snapshots) { snapshots.asReversed() }
+    val tableShape = RoundedCornerShape(16.dp)
+
+    // 표의 날짜 행은 기록이 쌓일수록 늘어나므로 행마다 지연 로딩 항목으로 둡니다.
+    // (카드 하나 안에서 전부 그리면 탭을 열 때마다 전 기간의 행을 한꺼번에 구성하게 됩니다.)
+    // 그래서 항목 간격을 일괄로 주지 않고, 표의 머리·행·끝을 이어 붙여 카드 한 장처럼 보이게 합니다.
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(16.dp)
     ) {
         item {
             DailyArticleCountChart(snapshots = snapshots)
+            Spacer(modifier = Modifier.height(16.dp))
         }
 
         item {
             DailyPriceRangeChart(snapshots = snapshots)
+            Spacer(modifier = Modifier.height(16.dp))
         }
 
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = tableShape.copy(bottomStart = CornerSize(0.dp), bottomEnd = CornerSize(0.dp)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) {
                     Text(
                         text = "일자별 매물 수 · 호가 · 재등록/신규/종료 기록",
                         style = MaterialTheme.typography.titleMedium,
@@ -1325,48 +1334,64 @@ private fun DailyTrendsTab(snapshots: List<DailySnapshotEntity>) {
                         Text("매매 최저~최고", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.35f))
                         Text("신규/재등록/종료", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.15f))
                     }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    snapshots.reversed().forEach { snap ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp, horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = snap.date.takeLast(5),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(0.95f)
-                            )
-                            Text(
-                                text = "${snap.dealCount}/${snap.leaseCount}/${snap.rentCount}건",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = DealBlue,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1.15f)
-                            )
-                            Text(
-                                text = if (snap.dealMinPriceManwon > 0) {
-                                    "${PriceParser.formatShortEok(snap.dealMinPriceManwon)}~${PriceParser.formatShortEok(snap.dealMaxPriceManwon)}"
-                                } else "-",
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1.35f)
-                            )
-                            Text(
-                                text = "+${snap.newArticleCount} / ↻${snap.relistedArticleCount} / -${snap.removedArticleCount}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1.15f)
-                            )
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    }
                 }
             }
+        }
+
+        items(rows, key = { it.date }) { snap ->
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp, horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = snap.date.takeLast(5),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(0.95f)
+                        )
+                        Text(
+                            text = "${snap.dealCount}/${snap.leaseCount}/${snap.rentCount}건",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DealBlue,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1.15f)
+                        )
+                        Text(
+                            text = if (snap.dealMinPriceManwon > 0) {
+                                "${PriceParser.formatShortEok(snap.dealMinPriceManwon)}~${PriceParser.formatShortEok(snap.dealMaxPriceManwon)}"
+                            } else "-",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1.35f)
+                        )
+                        Text(
+                            text = "+${snap.newArticleCount} / ↻${snap.relistedArticleCount} / -${snap.removedArticleCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1.15f)
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        }
+
+        // 표의 아래쪽 둥근 모서리
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = tableShape.copy(topStart = CornerSize(0.dp), topEnd = CornerSize(0.dp)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(16.dp)
+            ) {}
         }
     }
 }
