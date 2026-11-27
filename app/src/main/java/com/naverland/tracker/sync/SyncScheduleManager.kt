@@ -18,8 +18,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.naverland.tracker.data.local.SyncPreferences
 import com.naverland.tracker.data.repository.ComplexRepository
-import java.time.Duration
-import java.time.ZonedDateTime
+import com.naverland.tracker.util.DailySchedule
 import java.util.concurrent.TimeUnit
 
 /**
@@ -35,7 +34,16 @@ class SyncScheduleManager(
     private val syncPreferences: SyncPreferences
 ) {
 
-    fun applyCurrentSchedule() {
+    /**
+     * 현재 설정대로 자동 동기화 스케줄(알람 + 안전망 주기 작업)을 겁니다.
+     *
+     * @param settingsChanged 사용자가 동기화 시각·Wi-Fi 조건·켜기/끄기를 방금 바꾼 경우 true.
+     *   이때만 이미 등록된 주기 작업을 새 조건으로 갱신(UPDATE)합니다.
+     *   앱 시작·재부팅·시각 변경처럼 설정이 그대로인 경우에는 기존 등록을 유지(KEEP)합니다.
+     *   앱 프로세스는 알람이나 주기 작업 때문에도 뜨는데, 그때마다 갱신하면 방금 시작되려던
+     *   주기 작업이 취소되고 새로 예약되기 때문입니다.
+     */
+    fun applyCurrentSchedule(settingsChanged: Boolean = false) {
         val settings = syncPreferences.settingsFlow.value
         val workManager = WorkManager.getInstance(context)
 
@@ -47,10 +55,13 @@ class SyncScheduleManager(
             return
         }
 
-        val initialDelayMillis = calculateInitialDelayMillis(settings.syncHour, settings.syncMinute)
-        val nextRunMillis = System.currentTimeMillis() + initialDelayMillis
+        val nextRunMillis = DailySchedule.nextRunMillis(settings.syncHour, settings.syncMinute)
+        val initialDelayMillis = (nextRunMillis - System.currentTimeMillis()).coerceAtLeast(0L)
         syncPreferences.updateNextRunMillis(nextRunMillis)
 
+        // 안전망: 알람이 누락된 날을 대비한 24시간 주기 작업.
+        // 초기 지연은 첫 실행에만 적용되고 그 뒤로는 "직전 실행 + 24시간"에 돌기 때문에 설정 시각과
+        // 정확히 맞지는 않습니다. 정시 실행은 알람이 맡고, 겹치는 실행은 저장소가 건너뜁니다.
         val periodicRequest = PeriodicWorkRequestBuilder<DailySyncWorker>(24, TimeUnit.HOURS)
             .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
             .setConstraints(buildConstraints(settings.wifiOnly))
@@ -60,7 +71,7 @@ class SyncScheduleManager(
 
         workManager.enqueueUniquePeriodicWork(
             DailySyncWorker.UNIQUE_PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            if (settingsChanged) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP,
             periodicRequest
         )
 
@@ -71,8 +82,7 @@ class SyncScheduleManager(
     fun scheduleNextAlarmOnly() {
         val settings = syncPreferences.settingsFlow.value
         if (!settings.autoSyncEnabled) return
-        val delayMillis = calculateInitialDelayMillis(settings.syncHour, settings.syncMinute)
-        val nextRunMillis = System.currentTimeMillis() + delayMillis
+        val nextRunMillis = DailySchedule.nextRunMillis(settings.syncHour, settings.syncMinute)
         syncPreferences.updateNextRunMillis(nextRunMillis)
         scheduleAlarmAt(nextRunMillis)
     }
@@ -86,6 +96,9 @@ class SyncScheduleManager(
         val workRequest = OneTimeWorkRequestBuilder<DailySyncWorker>()
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setConstraints(buildConstraints(settings.wifiOnly))
+            // 일부 단지가 실패했을 때의 재시도 간격. 기본값(30초·1분·2분)은 요청 제한이 풀리기에 너무 짧아
+            // 같은 실패를 되풀이하므로 10분·20분·40분 간격으로 둡니다. (재시도는 즉시 실행 작업이 아닙니다.)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, RETRY_BACKOFF_MINUTES, TimeUnit.MINUTES)
             .setInputData(triggerData(ComplexRepository.TRIGGER_SCHEDULED_ALARM))
             .build()
 
@@ -146,17 +159,7 @@ class SyncScheduleManager(
         )
     }
 
-    fun calculateInitialDelayMillis(targetHour: Int, targetMinute: Int): Long {
-        val now = ZonedDateTime.now()
-        var nextRun = now
-            .withHour(targetHour.coerceIn(0, 23))
-            .withMinute(targetMinute.coerceIn(0, 59))
-            .withSecond(0)
-            .withNano(0)
-
-        if (!nextRun.isAfter(now)) {
-            nextRun = nextRun.plusDays(1)
-        }
-        return Duration.between(now, nextRun).toMillis().coerceAtLeast(60_000L)
+    private companion object {
+        const val RETRY_BACKOFF_MINUTES = 10L
     }
 }

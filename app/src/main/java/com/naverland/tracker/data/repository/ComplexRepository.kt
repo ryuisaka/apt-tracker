@@ -23,13 +23,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.naverland.tracker.util.CsvExporter
+import com.naverland.tracker.util.DailySchedule
 import com.naverland.tracker.util.ListingAlert
 import com.naverland.tracker.util.ListingAlertEvaluator
 import com.naverland.tracker.util.ListingUnit
 import com.naverland.tracker.util.UnitHistoryBuilder
 import com.naverland.tracker.util.UnitHistoryPoint
 import kotlinx.coroutines.flow.map
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZonedDateTime
 
 class ComplexRepository(
@@ -325,15 +328,11 @@ class ComplexRepository(
     /** 자동 동기화가 "가장 최근에 실행됐어야 하는" 예정 시각 (오늘 예정 시각이 지났으면 오늘, 아니면 어제) */
     private fun mostRecentScheduledTimeMillis(now: Long): Long {
         val settings = syncPreferences.settingsFlow.value
-        var scheduled = ZonedDateTime.now()
-            .withHour(settings.syncHour.coerceIn(0, 23))
-            .withMinute(settings.syncMinute.coerceIn(0, 59))
-            .withSecond(0)
-            .withNano(0)
-        if (scheduled.toInstant().toEpochMilli() > now) {
-            scheduled = scheduled.minusDays(1)
-        }
-        return scheduled.toInstant().toEpochMilli()
+        return DailySchedule.mostRecentRunMillis(
+            settings.syncHour,
+            settings.syncMinute,
+            ZonedDateTime.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault())
+        )
     }
 
     /** 한 단지에서 알림 조건에 맞은 변동 목록 */

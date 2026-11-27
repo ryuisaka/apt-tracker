@@ -171,18 +171,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- 자동 동기화 스케줄 설정 ---
     fun setAutoSyncEnabled(enabled: Boolean) {
         syncPreferences.updateAutoSyncEnabled(enabled)
-        scheduleManager.applyCurrentSchedule()
+        scheduleManager.applyCurrentSchedule(settingsChanged = true)
     }
 
     fun setSyncTime(hour: Int, minute: Int) {
         syncPreferences.updateSyncTime(hour, minute)
-        scheduleManager.applyCurrentSchedule()
+        scheduleManager.applyCurrentSchedule(settingsChanged = true)
         _bannerMessage.value = String.format("매일 %02d:%02d에 자동 동기화합니다.", hour, minute)
     }
 
     fun setWifiOnly(wifiOnly: Boolean) {
         syncPreferences.updateWifiOnly(wifiOnly)
-        scheduleManager.applyCurrentSchedule()
+        scheduleManager.applyCurrentSchedule(settingsChanged = true)
     }
 
     fun setNotifyOnComplete(notify: Boolean) {
