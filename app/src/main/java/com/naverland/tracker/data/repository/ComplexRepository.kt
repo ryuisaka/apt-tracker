@@ -490,12 +490,22 @@ class ComplexRepository(
     fun observeUnitHistory(complexNo: String, unitId: String): Flow<List<UnitHistoryPoint>> =
         complexDao.observeUnitHistory(complexNo, unitId).map { UnitHistoryBuilder.build(it) }
 
-    suspend fun buildDailySnapshotsCsv(complexNo: String): String = withContext(Dispatchers.IO) {
-        CsvExporter.dailySnapshotsCsv(complexDao.getAllDailySnapshots(complexNo))
+    /** 일별 추이를 CSV 로 [out] 에 씁니다. (Excel 용 BOM 포함) */
+    suspend fun exportDailySnapshotsCsv(complexNo: String, out: Appendable) = withContext(Dispatchers.IO) {
+        out.append(CsvExporter.UTF8_BOM)
+        out.append(CsvExporter.dailySnapshotsCsv(complexDao.getAllDailySnapshots(complexNo)))
     }
 
-    suspend fun buildArticleSnapshotsCsv(complexNo: String): String = withContext(Dispatchers.IO) {
-        CsvExporter.articleSnapshotsCsv(complexDao.getAllArticleSnapshots(complexNo))
+    /**
+     * 매물 기록 전체를 CSV 로 [out] 에 씁니다. (Excel 용 BOM 포함)
+     * 기록은 광고 수 × 일수만큼 쌓이므로 하루치씩 읽어 바로 써서, 전체를 메모리에 올리지 않습니다.
+     */
+    suspend fun exportArticleSnapshotsCsv(complexNo: String, out: Appendable) = withContext(Dispatchers.IO) {
+        out.append(CsvExporter.UTF8_BOM)
+        out.append(CsvExporter.articleSnapshotsHeader())
+        for (date in complexDao.getArticleSnapshotDates(complexNo)) {
+            out.append(CsvExporter.articleSnapshotRows(complexDao.getArticleSnapshotsByDate(complexNo, date)))
+        }
     }
 
     companion object {

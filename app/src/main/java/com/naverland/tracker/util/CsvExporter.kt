@@ -3,7 +3,12 @@ package com.naverland.tracker.util
 import com.naverland.tracker.data.local.entity.ArticleSnapshotEntity
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 
-/** 누적 기록을 CSV 문자열로 변환합니다. 금액 단위는 모두 만원입니다. */
+/**
+ * 누적 기록을 CSV 문자열로 변환합니다. 금액 단위는 모두 만원입니다.
+ *
+ * 매물 기록은 날이 갈수록 커지므로(광고 수 × 일수), 머리글과 본문을 따로 만들 수 있게 해 두었습니다.
+ * 내보낼 때는 하루치씩 읽어 [articleSnapshotRows] 로 이어 쓰면 전체를 메모리에 올리지 않습니다.
+ */
 object CsvExporter {
 
     /** Excel 이 한글을 깨지 않고 열도록 파일 맨 앞에 붙이는 UTF-8 BOM */
@@ -29,11 +34,19 @@ object CsvExporter {
         return toCsv(header, rows)
     }
 
-    fun articleSnapshotsCsv(articles: List<ArticleSnapshotEntity>): String {
-        val header = listOf(
+    /** 매물 기록 전체를 한 번에 CSV 로 만듭니다(머리글 포함). 기록이 많으면 머리글·본문을 나눠 쓰세요. */
+    fun articleSnapshotsCsv(articles: List<ArticleSnapshotEntity>): String =
+        articleSnapshotsHeader() + articleSnapshotRows(articles)
+
+    fun articleSnapshotsHeader(): String = line(
+        listOf(
             "날짜", "세대ID", "매물번호", "상태", "세대상태", "세대변동액", "거래유형", "평형", "전용면적", "동", "층", "향",
             "가격", "월세", "직전가격", "변동액", "중개사", "확인일", "이전매물번호", "설명"
         )
+    )
+
+    /** 머리글 없는 본문. 날짜 → 세대 → 매물번호 순으로 정렬해 씁니다. */
+    fun articleSnapshotRows(articles: List<ArticleSnapshotEntity>): String {
         val rows = articles
             .sortedWith(compareBy<ArticleSnapshotEntity> { it.date }.thenBy { it.effectiveUnitId }.thenBy { it.articleNo })
             .map {
@@ -47,7 +60,7 @@ object CsvExporter {
                     it.realtorName, it.articleConfirmYmd, it.previousArticleNo, it.articleFeatureDesc
                 )
             }
-        return toCsv(header, rows)
+        return rows.joinToString("") { line(it) }
     }
 
     fun statusLabel(changeStatus: String): String = when (changeStatus) {
@@ -65,12 +78,13 @@ object CsvExporter {
 
     private fun toCsv(header: List<String>, rows: List<List<Any?>>): String {
         val sb = StringBuilder()
-        sb.append(header.joinToString(",") { escape(it) }).append("\r\n")
-        rows.forEach { row ->
-            sb.append(row.joinToString(",") { cell(it) }).append("\r\n")
-        }
+        sb.append(line(header))
+        rows.forEach { row -> sb.append(line(row)) }
         return sb.toString()
     }
+
+    /** 값 목록을 CSV 한 줄(줄바꿈 포함)로 만듭니다. */
+    private fun line(values: List<Any?>): String = values.joinToString(",") { cell(it) } + "\r\n"
 
     /** 숫자는 그대로(음수 변동액 포함), 글자 값은 수식으로 읽히지 않게 보호한 뒤 기록합니다. */
     private fun cell(value: Any?): String = when (value) {

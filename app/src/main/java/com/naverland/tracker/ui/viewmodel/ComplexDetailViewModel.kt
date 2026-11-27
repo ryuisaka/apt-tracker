@@ -13,7 +13,6 @@ import com.naverland.tracker.data.local.entity.RealTransactionEntity
 import com.naverland.tracker.data.remote.NaverLandResponseParser
 import com.naverland.tracker.data.remote.ReferenceReport
 import android.net.Uri
-import com.naverland.tracker.util.CsvExporter
 import com.naverland.tracker.util.ListingUnit
 import com.naverland.tracker.util.TradeStats
 import com.naverland.tracker.util.UnitHistoryPoint
@@ -395,15 +394,15 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
         if (no.isBlank()) return
         viewModelScope.launch {
             try {
-                val csv = when (kind) {
-                    ExportKind.DAILY -> repository.buildDailySnapshotsCsv(no)
-                    ExportKind.ARTICLES -> repository.buildArticleSnapshotsCsv(no)
-                }
                 withContext(Dispatchers.IO) {
                     val stream = app.contentResolver.openOutputStream(uri)
                         ?: throw IOException("파일을 열 수 없습니다")
-                    stream.use {
-                        it.write((CsvExporter.UTF8_BOM + csv).toByteArray(Charsets.UTF_8))
+                    // 기록을 문자열 하나로 만들지 않고 파일에 바로 이어 씁니다.
+                    stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        when (kind) {
+                            ExportKind.DAILY -> repository.exportDailySnapshotsCsv(no, writer)
+                            ExportKind.ARTICLES -> repository.exportArticleSnapshotsCsv(no, writer)
+                        }
                     }
                 }
                 _statusToast.value = "CSV 파일로 저장했습니다."

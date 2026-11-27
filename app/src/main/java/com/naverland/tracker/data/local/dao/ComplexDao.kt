@@ -213,9 +213,13 @@ interface ComplexDao {
     )
     fun observeUnitHistory(complexNo: String, unitId: String): Flow<List<ArticleSnapshotEntity>>
 
-    // --- 내보내기용 전체 조회 ---
-    @Query("SELECT * FROM article_snapshots WHERE complexNo = :complexNo ORDER BY date ASC")
-    suspend fun getAllArticleSnapshots(complexNo: String): List<ArticleSnapshotEntity>
+    // --- 내보내기용 조회 ---
+    // 매물 기록은 전 기간을 한 번에 읽지 않고, 날짜 목록을 받은 뒤 하루치씩 읽습니다.
+    @Query("SELECT DISTINCT date FROM article_snapshots WHERE complexNo = :complexNo ORDER BY date ASC")
+    suspend fun getArticleSnapshotDates(complexNo: String): List<String>
+
+    @Query("SELECT * FROM article_snapshots WHERE complexNo = :complexNo AND date = :date")
+    suspend fun getArticleSnapshotsByDate(complexNo: String, date: String): List<ArticleSnapshotEntity>
 
     @Query("SELECT * FROM daily_snapshots WHERE complexNo = :complexNo ORDER BY date ASC")
     suspend fun getAllDailySnapshots(complexNo: String): List<DailySnapshotEntity>
