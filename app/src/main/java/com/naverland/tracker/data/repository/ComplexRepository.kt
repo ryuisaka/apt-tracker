@@ -2,6 +2,7 @@ package com.naverland.tracker.data.repository
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.naverland.tracker.data.backup.BackupFormat
 import com.naverland.tracker.data.backup.BackupSummary
 import com.naverland.tracker.data.backup.DatabaseBackupManager
 import com.naverland.tracker.data.local.SyncPreferences
@@ -103,6 +104,7 @@ class ComplexRepository(
             if (complexDao.getAllComplexes().isEmpty()) {
                 try {
                     syncSingleComplexLocked(DEFAULT_COMPLEX_NO, TRIGGER_INITIAL)
+                    backupManager.refreshAutoBackupCopy()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -129,6 +131,7 @@ class ComplexRepository(
     suspend fun deleteComplex(complexNo: String) = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             complexDao.deleteComplexAllData(complexNo)
+            backupManager.refreshAutoBackupCopy()
         }
     }
 
@@ -142,7 +145,9 @@ class ComplexRepository(
         forceReference: Boolean = false
     ): ComplexEntity = withContext(Dispatchers.IO) {
         syncMutex.withLock {
-            syncSingleComplexLocked(complexNo, triggerType, forceReference).complex
+            val stored = syncSingleComplexLocked(complexNo, triggerType, forceReference)
+            backupManager.refreshAutoBackupCopy()
+            stored.complex
         }
     }
 
@@ -478,6 +483,8 @@ class ComplexRepository(
                 message = message
             )
             complexDao.recordSyncLog(log, SYNC_LOG_KEEP_COUNT)
+            // 새로 받은 것이 있을 때만 자동 백업용 사본을 다시 만듭니다.
+            if (requestedCount > 0 && successCount > 0) backupManager.refreshAutoBackupCopy()
             SyncRunResult(log = log, alerts = alerts)
         }
     }
@@ -549,7 +556,43 @@ class ComplexRepository(
         syncMutex.withLock {
             val summary = backupManager.applyStaged()
             onRecordsReplaced()
+            backupManager.refreshAutoBackupCopy()
             summary
+        }
+    }
+
+    /**
+     * 앱을 켤 때 한 번 부릅니다.
+     * 다시 설치했거나 기기를 옮긴 직후라면(기록은 비어 있고 자동 백업으로 돌아온 사본이 있음) 사본에서 복원하고,
+     * 기록은 있는데 사본이 없으면 사본을 만들어 둡니다.
+     */
+    suspend fun prepareBackupOnStartup() = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            try {
+                // 지난 실행에서 복원하려다 만 임시 파일이 있으면 치웁니다.
+                backupManager.discardStaged()
+                val action = BackupFormat.startupAction(
+                    restoreChecked = backupManager.isAutoRestoreChecked,
+                    complexCount = complexDao.countComplexes(),
+                    copyExists = backupManager.hasAutoBackupCopy
+                )
+                when (action) {
+                    BackupFormat.StartupAction.RESTORE -> {
+                        backupManager.stageAutoBackupCopy()
+                        backupManager.applyStaged()
+                        onRecordsReplaced()
+                        // 시스템이 되돌려 놓은 사본은 수정 시각이 엉뚱하게(1970년) 찍히므로 지금 기록으로 다시 만듭니다.
+                        backupManager.refreshAutoBackupCopy()
+                    }
+                    BackupFormat.StartupAction.MAKE_COPY -> backupManager.refreshAutoBackupCopy()
+                    BackupFormat.StartupAction.NOTHING -> Unit
+                }
+                // 복원에 실패했을 때는 표시하지 않아, 기록이 비어 있는 동안 다음 실행에서 다시 시도합니다.
+                backupManager.isAutoRestoreChecked = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
     }
 
