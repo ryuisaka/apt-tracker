@@ -2,6 +2,9 @@ package com.naverland.tracker.data.repository
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.naverland.tracker.data.backup.BackupFormat
+import com.naverland.tracker.data.backup.BackupSummary
+import com.naverland.tracker.data.backup.DatabaseBackupManager
 import com.naverland.tracker.data.local.SyncPreferences
 import com.naverland.tracker.data.local.dao.ComplexDao
 import com.naverland.tracker.data.local.entity.ArticleSnapshotEntity
@@ -23,23 +26,30 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.naverland.tracker.util.CsvExporter
+import com.naverland.tracker.util.DailySchedule
 import com.naverland.tracker.util.ListingAlert
 import com.naverland.tracker.util.ListingAlertEvaluator
 import com.naverland.tracker.util.ListingUnit
 import com.naverland.tracker.util.UnitHistoryBuilder
 import com.naverland.tracker.util.UnitHistoryPoint
 import kotlinx.coroutines.flow.map
+import java.io.InputStream
+import java.io.OutputStream
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZonedDateTime
 
 class ComplexRepository(
     private val complexDao: ComplexDao,
     private val remoteDataSource: NaverLandRemoteDataSource,
-    private val syncPreferences: SyncPreferences
+    private val syncPreferences: SyncPreferences,
+    private val backupManager: DatabaseBackupManager
 ) {
     private val gson = Gson()
 
     // 알람·WorkManager·수동 실행이 겹쳐도 동기화는 한 번에 하나만 실행합니다.
+    // 기록을 통째로 읽거나 바꾸는 백업·복원도 같은 잠금 아래에서 합니다.
     private val syncMutex = Mutex()
 
     fun observeAllComplexes(): Flow<List<ComplexEntity>> = complexDao.observeAllComplexes()
@@ -94,6 +104,7 @@ class ComplexRepository(
             if (complexDao.getAllComplexes().isEmpty()) {
                 try {
                     syncSingleComplexLocked(DEFAULT_COMPLEX_NO, TRIGGER_INITIAL)
+                    backupManager.refreshAutoBackupCopy()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -120,6 +131,7 @@ class ComplexRepository(
     suspend fun deleteComplex(complexNo: String) = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             complexDao.deleteComplexAllData(complexNo)
+            backupManager.refreshAutoBackupCopy()
         }
     }
 
@@ -133,7 +145,9 @@ class ComplexRepository(
         forceReference: Boolean = false
     ): ComplexEntity = withContext(Dispatchers.IO) {
         syncMutex.withLock {
-            syncSingleComplexLocked(complexNo, triggerType, forceReference).complex
+            val stored = syncSingleComplexLocked(complexNo, triggerType, forceReference)
+            backupManager.refreshAutoBackupCopy()
+            stored.complex
         }
     }
 
@@ -157,8 +171,9 @@ class ComplexRepository(
             val updated = stored.complex
             if (writesOwnLog) {
                 val count = updated.dealCount + updated.leaseCount + updated.rentCount
-                complexDao.insertSyncLog(
-                    SyncLogEntity(
+                complexDao.recordSyncLog(
+                    keep = SYNC_LOG_KEEP_COUNT,
+                    log = SyncLogEntity(
                         startedAt = startedAt,
                         finishedAt = System.currentTimeMillis(),
                         triggerType = triggerType,
@@ -180,8 +195,9 @@ class ComplexRepository(
                 complexDao.updateSyncStatus(complexNo, "$SYNC_FAILED_PREFIX · $reason")
             }
             if (writesOwnLog) {
-                complexDao.insertSyncLog(
-                    SyncLogEntity(
+                complexDao.recordSyncLog(
+                    keep = SYNC_LOG_KEEP_COUNT,
+                    log = SyncLogEntity(
                         startedAt = startedAt,
                         finishedAt = System.currentTimeMillis(),
                         triggerType = triggerType,
@@ -203,17 +219,12 @@ class ComplexRepository(
         startedAt: Long,
         forceReference: Boolean
     ): StoredSync {
-        val todayStr = LocalDate.now().toString() // YYYY-MM-DD
+        // 스냅샷의 날짜는 기기 시간대가 아니라 한국 날짜로 정합니다. 기기 시간대를 쓰면 해외에 있거나
+        // 시간대 설정이 다른 기기에서 같은 날의 수집이 다른 날짜로 기록되어 일별 비교가 어긋납니다.
+        val todayStr = LocalDate.now(SNAPSHOT_ZONE).toString() // YYYY-MM-DD
 
-        // 실거래가·공시가격은 요청 수가 많고 자주 바뀌지 않으므로 하루에 한 번 정도만 수집합니다.
-        // 단, 직전 부가 정보 수집에 실패했거나 0건이었던 항목이 있으면 다음 동기화 때 바로 다시 시도합니다.
-        val previousReferenceIncomplete = existing != null && (
-            existing.referenceSyncReport.isBlank() ||
-                existing.referenceSyncReport.contains("실패") ||
-                existing.referenceSyncReport.contains("0건")
-            )
-        val includeReference = forceReference || existing == null || previousReferenceIncomplete ||
-            startedAt - existing.lastReferenceSyncedAt >= REFERENCE_REFRESH_INTERVAL_MS
+        // 실거래가·공시가격은 요청 수가 많고 자주 바뀌지 않으므로 매번 받지 않습니다.
+        val includeReference = ReferenceSyncPolicy.shouldFetch(forceReference, existing, startedAt)
 
         val bundle = remoteDataSource.fetchComplexBundle(complexNo, includeReference)
         val overview = bundle.overview
@@ -240,7 +251,12 @@ class ComplexRepository(
             pyeongList = overview.pyeongList,
             remoteArticles = bundle.articles,
             previousActiveArticles = previousActiveArticles,
-            recentRemovedPool = complexDao.getRecentRemovedArticles(complexNo, todayStr),
+            recentRemovedPool = complexDao.getRecentRemovedArticles(
+                complexNo = complexNo,
+                targetDate = todayStr,
+                sinceDate = LocalDate.parse(todayStr).minusDays(RELIST_LOOKBACK_DAYS).toString()
+            ),
+            hasEarlierSnapshot = complexDao.hasSnapshotBefore(complexNo, todayStr),
             syncedAt = startedAt
         )
         val total = snapshot.total
@@ -331,15 +347,11 @@ class ComplexRepository(
     /** 자동 동기화가 "가장 최근에 실행됐어야 하는" 예정 시각 (오늘 예정 시각이 지났으면 오늘, 아니면 어제) */
     private fun mostRecentScheduledTimeMillis(now: Long): Long {
         val settings = syncPreferences.settingsFlow.value
-        var scheduled = ZonedDateTime.now()
-            .withHour(settings.syncHour.coerceIn(0, 23))
-            .withMinute(settings.syncMinute.coerceIn(0, 59))
-            .withSecond(0)
-            .withNano(0)
-        if (scheduled.toInstant().toEpochMilli() > now) {
-            scheduled = scheduled.minusDays(1)
-        }
-        return scheduled.toInstant().toEpochMilli()
+        return DailySchedule.mostRecentRunMillis(
+            settings.syncHour,
+            settings.syncMinute,
+            ZonedDateTime.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault())
+        )
     }
 
     /** 한 단지에서 알림 조건에 맞은 변동 목록 */
@@ -351,7 +363,10 @@ class ComplexRepository(
 
     data class SyncRunResult(
         val log: SyncLogEntity,
-        /** 이번 실행에서 새로 수집한 단지들의 변동 알림 (건너뛴 단지는 포함되지 않음) */
+        /**
+         * 이번 실행에서 새로 수집한 단지들의 변동 알림 (건너뛴 단지는 포함되지 않음).
+         * 같은 내용이 단지별 저장 직후 onComplexAlerts 로 이미 전달됩니다.
+         */
         val alerts: List<ComplexAlerts>
     )
 
@@ -363,8 +378,15 @@ class ComplexRepository(
      *   status = SKIPPED 인 로그를 (저장하지 않고) 돌려줍니다.
      * - 일부만 성공한 뒤의 재시도에서는 예정 시각 이후 이미 수집된 단지를 다시 요청하지 않습니다.
      * 수동 실행은 항상 모든 단지를 다시 수집합니다.
+     *
+     * @param onComplexAlerts 단지 하나의 저장이 끝날 때마다, 그 단지에 알릴 변동이 있으면 바로 호출됩니다.
+     *   알림을 실행이 모두 끝난 뒤에 한꺼번에 보내면, 뒤 단지를 수집하다 작업이 중단되었을 때
+     *   이미 저장된 단지의 알림이 사라집니다(재시도에서는 그 단지를 건너뛰므로 다시 만들어지지 않음).
      */
-    suspend fun syncAllComplexes(triggerType: String): SyncRunResult = withContext(Dispatchers.IO) {
+    suspend fun syncAllComplexes(
+        triggerType: String,
+        onComplexAlerts: suspend (ComplexAlerts) -> Unit = {}
+    ): SyncRunResult = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             val startedAt = System.currentTimeMillis()
             val isAutomatic = triggerType !in MANUAL_TRIGGERS
@@ -417,7 +439,9 @@ class ComplexRepository(
                         alertSettings
                     )
                     if (complexAlerts.isNotEmpty()) {
-                        alerts.add(ComplexAlerts(updated.complexNo, updated.complexName, complexAlerts))
+                        val alertsForComplex = ComplexAlerts(updated.complexNo, updated.complexName, complexAlerts)
+                        alerts.add(alertsForComplex)
+                        deliverAlerts(onComplexAlerts, alertsForComplex)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -458,8 +482,23 @@ class ComplexRepository(
                 totalArticlesFetched = totalListings,
                 message = message
             )
-            complexDao.insertSyncLog(log)
+            complexDao.recordSyncLog(log, SYNC_LOG_KEEP_COUNT)
+            // 새로 받은 것이 있을 때만 자동 백업용 사본을 다시 만듭니다.
+            if (requestedCount > 0 && successCount > 0) backupManager.refreshAutoBackupCopy()
             SyncRunResult(log = log, alerts = alerts)
+        }
+    }
+
+    /** 알림 전달 중의 오류로 이미 저장이 끝난 단지를 실패로 세지 않도록 따로 감쌉니다. */
+    private suspend fun deliverAlerts(
+        onComplexAlerts: suspend (ComplexAlerts) -> Unit,
+        alerts: ComplexAlerts
+    ) {
+        try {
+            onComplexAlerts(alerts)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
         }
     }
 
@@ -468,12 +507,101 @@ class ComplexRepository(
     fun observeUnitHistory(complexNo: String, unitId: String): Flow<List<UnitHistoryPoint>> =
         complexDao.observeUnitHistory(complexNo, unitId).map { UnitHistoryBuilder.build(it) }
 
-    suspend fun buildDailySnapshotsCsv(complexNo: String): String = withContext(Dispatchers.IO) {
-        CsvExporter.dailySnapshotsCsv(complexDao.getAllDailySnapshots(complexNo))
+    /** 일별 추이를 CSV 로 [out] 에 씁니다. (Excel 용 BOM 포함) */
+    suspend fun exportDailySnapshotsCsv(complexNo: String, out: Appendable) = withContext(Dispatchers.IO) {
+        out.append(CsvExporter.UTF8_BOM)
+        out.append(CsvExporter.dailySnapshotsCsv(complexDao.getAllDailySnapshots(complexNo)))
     }
 
-    suspend fun buildArticleSnapshotsCsv(complexNo: String): String = withContext(Dispatchers.IO) {
-        CsvExporter.articleSnapshotsCsv(complexDao.getAllArticleSnapshots(complexNo))
+    /**
+     * 매물 기록 전체를 CSV 로 [out] 에 씁니다. (Excel 용 BOM 포함)
+     * 기록은 광고 수 × 일수만큼 쌓이므로 하루치씩 읽어 바로 써서, 전체를 메모리에 올리지 않습니다.
+     */
+    suspend fun exportArticleSnapshotsCsv(complexNo: String, out: Appendable) = withContext(Dispatchers.IO) {
+        out.append(CsvExporter.UTF8_BOM)
+        out.append(CsvExporter.articleSnapshotsHeader())
+        for (date in complexDao.getArticleSnapshotDates(complexNo)) {
+            out.append(CsvExporter.articleSnapshotRows(complexDao.getArticleSnapshotsByDate(complexNo, date)))
+        }
+    }
+
+    // --- 기록 백업 · 복원 ---
+
+    /** 휴대폰 자동 백업에 실리는 사본의 상태 */
+    val autoBackupState = backupManager.autoBackupState
+
+    /** 현재 기록 전체를 백업 파일 형식으로 [out] 에 씁니다. */
+    suspend fun writeBackup(out: OutputStream): BackupSummary = withContext(Dispatchers.IO) {
+        val file = backupManager.newExportTempFile()
+        try {
+            // 기록을 읽는 동안만 잠그고, 느릴 수 있는 저장 위치(드라이브 등)로 보내는 것은 잠금 밖에서 합니다.
+            val summary = syncMutex.withLock { backupManager.createBackupFile(file) }
+            file.inputStream().use { it.copyTo(out) }
+            summary
+        } finally {
+            file.delete()
+        }
+    }
+
+    /**
+     * [input] 의 백업 파일을 복원할 수 있는지 확인하고 내용을 요약해 돌려줍니다. 현재 기록은 바뀌지 않습니다.
+     * 이어서 [restoreStagedBackup] 또는 [discardStagedBackup] 을 부릅니다.
+     */
+    suspend fun stageBackup(input: InputStream): BackupSummary = backupManager.stage(input)
+
+    suspend fun discardStagedBackup() = backupManager.discardStaged()
+
+    /** [stageBackup] 으로 확인해 둔 백업으로 현재 기록을 통째로 바꿉니다. */
+    suspend fun restoreStagedBackup(): BackupSummary = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val summary = backupManager.applyStaged()
+            onRecordsReplaced()
+            backupManager.refreshAutoBackupCopy()
+            summary
+        }
+    }
+
+    /**
+     * 앱을 켤 때 한 번 부릅니다.
+     * 다시 설치했거나 기기를 옮긴 직후라면(기록은 비어 있고 자동 백업으로 돌아온 사본이 있음) 사본에서 복원하고,
+     * 기록은 있는데 사본이 없으면 사본을 만들어 둡니다.
+     */
+    suspend fun prepareBackupOnStartup() = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            try {
+                // 지난 실행에서 복원하려다 만 임시 파일이 있으면 치웁니다.
+                backupManager.discardStaged()
+                val action = BackupFormat.startupAction(
+                    restoreChecked = backupManager.isAutoRestoreChecked,
+                    complexCount = complexDao.countComplexes(),
+                    copyExists = backupManager.hasAutoBackupCopy
+                )
+                when (action) {
+                    BackupFormat.StartupAction.RESTORE -> {
+                        backupManager.stageAutoBackupCopy()
+                        backupManager.applyStaged()
+                        onRecordsReplaced()
+                        // 시스템이 되돌려 놓은 사본은 수정 시각이 엉뚱하게(1970년) 찍히므로 지금 기록으로 다시 만듭니다.
+                        backupManager.refreshAutoBackupCopy()
+                    }
+                    BackupFormat.StartupAction.MAKE_COPY -> backupManager.refreshAutoBackupCopy()
+                    BackupFormat.StartupAction.NOTHING -> Unit
+                }
+                // 복원에 실패했을 때는 표시하지 않아, 기록이 비어 있는 동안 다음 실행에서 다시 시도합니다.
+                backupManager.isAutoRestoreChecked = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** 기록이 백업의 것으로 바뀐 뒤, 기록에 딸린 상태를 맞춥니다. */
+    private fun onRecordsReplaced() {
+        // 백업 시점 이후의 날짜가 비어 있을 수 있으므로, 다음 자동 동기화가 "오늘은 이미 했다"고 건너뛰지 않게 합니다.
+        syncPreferences.lastFullSyncSucceededAt = 0L
+        // 기록을 복원했으면 예시 단지를 새로 넣을 이유가 없습니다.
+        syncPreferences.isDefaultComplexHandled = true
     }
 
     companion object {
@@ -494,9 +622,18 @@ class ComplexRepository(
         private val MANUAL_TRIGGERS = setOf(TRIGGER_MANUAL, TRIGGER_MANUAL_ADD)
         private val SINGLE_SYNC_LOGGED_TRIGGERS = setOf(TRIGGER_MANUAL, TRIGGER_MANUAL_ADD, TRIGGER_INITIAL)
 
-        private const val REFERENCE_REFRESH_INTERVAL_MS = 20L * 60 * 60 * 1000
         private const val SYNC_FAILED_PREFIX = "수집 실패"
         private const val BETWEEN_COMPLEX_DELAY_MS = 1_000L
         private const val SUSPICIOUS_EMPTY_THRESHOLD = 10
+
+        /** 스냅샷 날짜의 기준 시간대 (한국 부동산 매물의 "오늘") */
+        private val SNAPSHOT_ZONE: ZoneId = ZoneId.of("Asia/Seoul")
+
+        // 화면에는 최근 100건만 보여주므로 그보다 넉넉히 남기고 오래된 동기화 기록은 지웁니다.
+        private const val SYNC_LOG_KEEP_COUNT = 300
+
+        // 종료된 매물이 다시 나왔을 때 "재등록"으로 이어 볼 기간. 이보다 오래 전에 종료된 매물과
+        // 조건이 같은 새 매물은 재등록이 아니라 신규로 봅니다.
+        private const val RELIST_LOOKBACK_DAYS = 60L
     }
 }

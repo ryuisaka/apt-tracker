@@ -30,17 +30,17 @@ object NaverLandResponseParser {
         val results = mutableListOf<SearchComplexItem>()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            val complexNo = item.optString("complexNo").takeIf { it.isNotBlank() } ?: continue
+            val complexNo = item.str("complexNo").takeIf { it.isNotBlank() } ?: continue
             if (results.any { it.complexNo == complexNo }) continue
             results.add(
                 SearchComplexItem(
                     complexNo = complexNo,
-                    complexName = item.optString("complexName", "단지 $complexNo"),
-                    cortarAddress = item.optString("cortarAddress", ""),
-                    realEstateTypeName = item.optString("realEstateTypeName", "아파트"),
+                    complexName = item.str("complexName", "단지 $complexNo"),
+                    cortarAddress = item.str("cortarAddress", ""),
+                    realEstateTypeName = item.str("realEstateTypeName", "아파트"),
                     totalHouseholdCount = item.optInt("totalHouseholdCount", 0),
                     totalDongCount = item.optInt("totalDongCount", 0),
-                    useApproveYmd = item.optString("useApproveYmd", ""),
+                    useApproveYmd = item.str("useApproveYmd", ""),
                     dealCount = item.optInt("dealCount", 0),
                     leaseCount = item.optInt("leaseCount", 0),
                     rentCount = item.optInt("rentCount", 0)
@@ -51,7 +51,7 @@ object NaverLandResponseParser {
     }
 
     fun parseOverview(complexNo: String, json: JSONObject): RemoteComplexOverview {
-        val complexName = json.optString("complexName")
+        val complexName = json.str("complexName")
         if (json.has("error") || complexName.isBlank()) {
             throw NaverFetchException(FetchFailureReason.NOT_FOUND, "단지번호 $complexNo")
         }
@@ -61,12 +61,12 @@ object NaverLandResponseParser {
         if (pyeongArr != null) {
             for (i in 0 until pyeongArr.length()) {
                 val pObj = pyeongArr.optJSONObject(i) ?: continue
-                val pyeongName = pObj.optString("pyeongName", "")
+                val pyeongName = pObj.str("pyeongName", "")
                 val supplyArea = pObj.optDouble("supplyAreaDouble", pObj.optDouble("supplyArea", 0.0))
                 val exclusiveArea = pObj.optDouble("exclusiveArea", supplyArea * 0.75)
                 pyeongs.add(
                     ComplexPyeongInfo(
-                        areaNo = pObj.optString("pyeongNo", "${i + 1}"),
+                        areaNo = pObj.str("pyeongNo", "${i + 1}"),
                         areaName = if (pyeongName.isNotBlank()) "${pyeongName}㎡" else "${exclusiveArea.roundToInt()}㎡",
                         supplyAreaDouble = supplyArea,
                         exclusiveAreaDouble = exclusiveArea,
@@ -79,11 +79,11 @@ object NaverLandResponseParser {
         return RemoteComplexOverview(
             complexNo = complexNo,
             complexName = complexName,
-            cortarAddress = json.optString("cortarAddress", ""),
-            realEstateTypeName = json.optString("realEstateTypeName", "아파트"),
+            cortarAddress = json.str("cortarAddress", ""),
+            realEstateTypeName = json.str("realEstateTypeName", "아파트"),
             totalHouseholdCount = json.optInt("totalHouseHoldCount", json.optInt("totalHouseholdCount", 0)),
             totalDongCount = json.optInt("totalDongCount", 0),
-            useApproveYmd = json.optString("useApproveYmd", ""),
+            useApproveYmd = json.str("useApproveYmd", ""),
             minSupplyArea = json.optDouble("minArea", 0.0),
             maxSupplyArea = json.optDouble("maxArea", 0.0),
             pyeongList = pyeongs
@@ -93,7 +93,7 @@ object NaverLandResponseParser {
     /** /api/complexes/{no} 응답에서 주소를 꺼냅니다. 없으면 빈 문자열. */
     fun parseDetailAddress(json: JSONObject): String {
         val detail = json.optJSONObject("complexDetail") ?: return ""
-        return detail.optString("address").ifBlank { detail.optString("roadAddress") }
+        return detail.str("address").ifBlank { detail.str("roadAddress") }
     }
 
     fun parseArticlePage(json: JSONObject, overview: RemoteComplexOverview): ArticlePage {
@@ -103,11 +103,11 @@ object NaverLandResponseParser {
         val articles = mutableListOf<RemoteArticleItem>()
         for (i in 0 until listArr.length()) {
             val obj = listArr.optJSONObject(i) ?: continue
-            val articleNo = obj.optString("articleNo")
+            val articleNo = obj.str("articleNo")
             if (articleNo.isBlank()) continue
 
-            val tradeTypeCode = obj.optString("tradeTypeCode", "A1")
-            val tradeTypeName = obj.optString(
+            val tradeTypeCode = obj.str("tradeTypeCode", "A1")
+            val tradeTypeName = obj.str(
                 "tradeTypeName",
                 when (tradeTypeCode) {
                     "A1" -> "매매"
@@ -115,7 +115,7 @@ object NaverLandResponseParser {
                     else -> "월세"
                 }
             )
-            val areaNameRaw = obj.optString("areaName", "")
+            val areaNameRaw = obj.str("areaName", "")
             val supplyArea = obj.optDouble("area1", 0.0)
             val exclusiveArea = obj.optDouble("area2", 0.0)
 
@@ -123,13 +123,14 @@ object NaverLandResponseParser {
                 it.areaName.removeSuffix("㎡") == areaNameRaw.removeSuffix("㎡")
             } ?: overview.pyeongList.minByOrNull { abs(it.supplyAreaDouble - supplyArea) }
 
-            val dealOrWarrantPrc = obj.optString("dealOrWarrantPrc", "")
-            val rentPrc = obj.optString("rentPrc", "")
+            val dealOrWarrantPrc = obj.str("dealOrWarrantPrc", "")
+            val rentPrc = obj.str("rentPrc", "")
 
             val tags = mutableListOf<String>()
             val tagArr = obj.optJSONArray("tagList")
             if (tagArr != null) {
                 for (t in 0 until tagArr.length()) {
+                    if (tagArr.isNull(t)) continue
                     val tag = tagArr.optString(t)
                     if (tag.isNotBlank()) tags.add(tag)
                 }
@@ -138,7 +139,7 @@ object NaverLandResponseParser {
             articles.add(
                 RemoteArticleItem(
                     articleNo = articleNo,
-                    articleName = obj.optString("articleName", overview.complexName),
+                    articleName = obj.str("articleName", overview.complexName),
                     tradeTypeCode = tradeTypeCode,
                     tradeTypeName = tradeTypeName,
                     areaNo = matchedPyeong?.areaNo ?: areaNameRaw.ifBlank { "1" },
@@ -146,20 +147,20 @@ object NaverLandResponseParser {
                         ?: if (areaNameRaw.isNotBlank()) "${areaNameRaw.removeSuffix("㎡")}㎡" else "${exclusiveArea.roundToInt()}㎡",
                     supplyArea = supplyArea,
                     exclusiveArea = exclusiveArea,
-                    buildingName = obj.optString("buildingName", ""),
-                    floorInfo = obj.optString("floorInfo", ""),
-                    direction = obj.optString("direction", ""),
+                    buildingName = obj.str("buildingName", ""),
+                    floorInfo = obj.str("floorInfo", ""),
+                    direction = obj.str("direction", ""),
                     dealOrWarrantPrc = dealOrWarrantPrc,
                     priceManwon = PriceParser.parseToManwon(dealOrWarrantPrc),
                     rentPrc = rentPrc,
                     rentPriceManwon = PriceParser.parseToManwon(rentPrc),
-                    articleConfirmYmd = obj.optString("articleConfirmYmd", ""),
-                    articleFeatureDesc = obj.optString("articleFeatureDesc", ""),
+                    articleConfirmYmd = obj.str("articleConfirmYmd", ""),
+                    articleFeatureDesc = obj.str("articleFeatureDesc", ""),
                     tagList = tags,
-                    realtorName = obj.optString("realtorName", ""),
+                    realtorName = obj.str("realtorName", ""),
                     sameAddrCnt = obj.optInt("sameAddrCnt", 1),
-                    sameAddrMaxPrc = obj.optString("sameAddrMaxPrc", dealOrWarrantPrc),
-                    sameAddrMinPrc = obj.optString("sameAddrMinPrc", dealOrWarrantPrc)
+                    sameAddrMaxPrc = obj.str("sameAddrMaxPrc", dealOrWarrantPrc),
+                    sameAddrMinPrc = obj.str("sameAddrMinPrc", dealOrWarrantPrc)
                 )
             )
         }
@@ -181,7 +182,7 @@ object NaverLandResponseParser {
             for (p in 0 until priceArr.length()) {
                 val pObj = priceArr.optJSONObject(p) ?: continue
                 // 취소된 거래 제외 (값이 "Y" 문자열 또는 true 로 올 수 있음)
-                val deleted = pObj.optString("deleteYn", "N")
+                val deleted = pObj.str("deleteYn", "N")
                 if (deleted.equals("Y", ignoreCase = true) || deleted.equals("true", ignoreCase = true)) continue
 
                 // 날짜가 없는 항목은 임의 값으로 채우지 않고 버립니다.
@@ -190,11 +191,22 @@ object NaverLandResponseParser {
                 val tradeDate = pObj.optInt("tradeDate", 0)
                 if (tradeYear <= 0 || tradeMonth <= 0 || tradeDate <= 0) continue
 
-                val dealPriceManwon = PriceParser.parseToManwon(
-                    pObj.optString("dealPrice").ifBlank { pObj.optString("leasePrice") }
+                // 표시용 금액: 매매·전세는 "7억 5,000", 월세는 "보증금/월세"("5억/100") 형태로 함께 내려옵니다.
+                val formattedPriceRaw = pObj.str("formattedPrice")
+
+                // 매매가는 dealPrice 에 오지만 전·월세 보증금은 그 항목이 0 이거나 비어 있습니다
+                // (실제 응답으로 저장된 전·월세 거래의 금액이 모두 0 이던 원인).
+                // 숫자 항목에서 읽지 못하면 표시용 금액의 보증금 부분으로 채웁니다.
+                val dealPriceManwon = firstPositive(
+                    PriceParser.parseToManwon(pObj.str("dealPrice")),
+                    PriceParser.parseToManwon(pObj.str("leasePrice")),
+                    PriceParser.parseToManwon(formattedPriceRaw.substringBefore("/"))
                 )
-                val monthlyRentManwon = PriceParser.parseToManwon(pObj.optString("rentPrice"))
-                val floor = pObj.optString("floor", "")
+                val monthlyRentManwon = firstPositive(
+                    PriceParser.parseToManwon(pObj.str("rentPrice")),
+                    PriceParser.parseToManwon(formattedPriceRaw.substringAfter("/", ""))
+                )
+                val floor = pObj.str("floor", "")
 
                 result.add(
                     RemoteRealTransactionItem(
@@ -203,13 +215,13 @@ object NaverLandResponseParser {
                         areaNo = pyeong.areaNo,
                         areaName = pyeong.areaName,
                         exclusiveArea = pyeong.exclusiveAreaDouble,
-                        buildingName = pObj.optString("buildingName", ""),
+                        buildingName = pObj.str("buildingName", ""),
                         tradeYear = tradeYear,
                         tradeMonth = tradeMonth,
                         tradeDate = tradeDate,
                         dealPriceManwon = dealPriceManwon,
                         monthlyRentManwon = monthlyRentManwon,
-                        formattedPrice = pObj.optString("formattedPrice")
+                        formattedPrice = formattedPriceRaw
                             .ifBlank { PriceParser.formatManwon(dealPriceManwon) },
                         floor = if (floor.isNotBlank()) "${floor}층" else "",
                         // 응답의 tradeType 은 거래유형 코드(A1 등)라 화면 표시에 쓰지 않습니다.
@@ -228,11 +240,11 @@ object NaverLandResponseParser {
         val result = mutableListOf<DongRef>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val dongNo = obj.optString("dongNo").trim()
+            val dongNo = obj.str("dongNo").trim()
             if (dongNo.isBlank() || dongNo == "-1") continue
-            val rawName = obj.optString("bildName")
-                .ifBlank { obj.optString("buildName") }
-                .ifBlank { obj.optString("dongName") }
+            val rawName = obj.str("bildName")
+                .ifBlank { obj.str("buildName") }
+                .ifBlank { obj.str("dongName") }
                 .trim()
             val dongName = when {
                 rawName.isBlank() -> "${dongNo}동"
@@ -260,26 +272,26 @@ object NaverLandResponseParser {
                 val pricesArr = floorObj.optJSONArray("landPrices") ?: continue
                 for (i in 0 until pricesArr.length()) {
                     val item = pricesArr.optJSONObject(i) ?: continue
-                    val hoRaw = item.optString("hoNm")
-                        .ifBlank { item.optString("hoName") }
+                    val hoRaw = item.str("hoNm")
+                        .ifBlank { item.str("hoName") }
                         .trim()
                     if (hoRaw.isBlank()) continue
 
                     val priceManwon = parseOfficialPriceToManwon(
-                        item.optString("price").ifBlank { item.optString("pubPrice") }
+                        item.str("price").ifBlank { item.str("pubPrice") }
                     )
                     val baseYear = item.optInt("stdYear", item.optInt("stdrYear", defaultYear))
                     if (priceManwon <= 0L || baseYear <= 0) continue
 
-                    val prevPriceManwon = parseOfficialPriceToManwon(item.optString("prevPrice"))
+                    val prevPriceManwon = parseOfficialPriceToManwon(item.str("prevPrice"))
                     val yoyRate = if (prevPriceManwon > 0L) {
                         kotlin.math.round(((priceManwon - prevPriceManwon).toDouble() / prevPriceManwon.toDouble()) * 1000.0) / 10.0
                     } else {
                         0.0
                     }
 
-                    val totalAreaRaw = item.optString("totalArea")
-                        .ifBlank { item.optString("pyeongName") }
+                    val totalAreaRaw = item.str("totalArea")
+                        .ifBlank { item.str("pyeongName") }
                         .trim()
                     val pyeong = matchPyeongForArea(totalAreaRaw, overview)
                     val areaLabel = pyeong?.areaName
@@ -332,11 +344,11 @@ object NaverLandResponseParser {
         val result = mutableListOf<RemoteOfficialPriceItem>()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            val priceManwon = parseOfficialPriceToManwon(item.optString("pubPrice"))
+            val priceManwon = parseOfficialPriceToManwon(item.str("pubPrice"))
             val baseYear = item.optInt("baseYear", 0)
             if (priceManwon <= 0L || baseYear <= 0) continue
 
-            val pyeongName = item.optString("pyeongName", "")
+            val pyeongName = item.str("pyeongName", "")
             val pyeong = matchPyeongForArea(pyeongName, overview)
             result.add(
                 RemoteOfficialPriceItem(
@@ -346,7 +358,7 @@ object NaverLandResponseParser {
                         ?: if (pyeongName.isNotBlank()) "${pyeongName.removeSuffix("㎡")}㎡" else "",
                     exclusiveArea = pyeong?.exclusiveAreaDouble ?: 0.0,
                     dongName = dongName,
-                    hoName = item.optString("hoName", ""),
+                    hoName = item.str("hoName", ""),
                     officialPriceManwon = priceManwon,
                     minOfficialPriceManwon = priceManwon,
                     maxOfficialPriceManwon = priceManwon,
@@ -387,14 +399,14 @@ object NaverLandResponseParser {
         for (i in 0 until arr.length()) {
             val pyeongObj = arr.optJSONObject(i) ?: continue
             val maxByPtp = pyeongObj.optJSONObject("landPriceMaxByPtp") ?: continue
-            val priceManwon = parseOfficialPriceToManwon(maxByPtp.optString("maxPrice"))
-            val stdYmd = maxByPtp.optString("stdYmd", "").trim()
+            val priceManwon = parseOfficialPriceToManwon(maxByPtp.str("maxPrice"))
+            val stdYmd = maxByPtp.str("stdYmd", "").trim()
             val baseYear = stdYmd.take(4).toIntOrNull()
                 ?: maxByPtp.optInt("stdYear", maxByPtp.optInt("stdrYear", 0))
             if (priceManwon <= 0L || baseYear <= 0) continue
 
-            val pyeongNo = pyeongObj.optString("pyeongNo", "").trim()
-            val pyeongNameRaw = pyeongObj.optString("pyeongName", "").trim()
+            val pyeongNo = pyeongObj.str("pyeongNo", "").trim()
+            val pyeongNameRaw = pyeongObj.str("pyeongName", "").trim()
             val pyeong = overview.pyeongList.find { it.areaNo == pyeongNo }
                 ?: matchPyeongForArea(pyeongNameRaw, overview)
 
@@ -439,6 +451,20 @@ object NaverLandResponseParser {
         }
         return PriceParser.parseToManwon(raw)
     }
+
+    /**
+     * 문자열 값을 읽습니다. 키가 없거나 값이 JSON null 이면 [fallback] 을 돌려줍니다.
+     *
+     * JSONObject.optString 을 직접 쓰지 마세요. Android 내장 org.json 은 값이 JSON null 일 때
+     * 빈 문자열이 아니라 "null" 이라는 글자를 돌려주기 때문에, `isBlank()`·`ifBlank { }` 로 만든
+     * "값이 없으면 다른 항목 사용" 분기가 기기에서는 동작하지 않습니다.
+     * (단위 테스트에 쓰는 org.json 구현은 빈 문자열을 돌려주어 테스트로는 드러나지 않습니다.)
+     */
+    private fun JSONObject.str(key: String, fallback: String = ""): String =
+        if (isNull(key)) fallback else optString(key, fallback)
+
+    /** 0 보다 큰 첫 값. 모두 0 이하면 0. */
+    private fun firstPositive(vararg values: Long): Long = values.firstOrNull { it > 0L } ?: 0L
 
     private fun matchPyeongForArea(
         rawArea: String,

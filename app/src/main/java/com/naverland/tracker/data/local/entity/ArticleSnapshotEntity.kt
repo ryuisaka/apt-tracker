@@ -19,13 +19,19 @@ import androidx.room.PrimaryKey
  * - AD_ADDED / AD_WITHDRAWN: 세대는 그대로이고 중개사 광고만 추가/내림
  *
  * priceDiffManwon: 보증금·매매가 변동액. 월세에서 보증금은 같고 월세만 바뀐 경우에는 월세 변동액.
+ *
+ * changeStatus / priceDiffManwon 은 "이 광고 한 건"의 변동입니다.
+ * 화면·알림·일별 통계가 쓰는 "세대 기준" 변동은 unitChangeStatus / unitPriceDiffManwon 에 따로 기록합니다.
+ * (세대의 최저 호가를 직전 기록과 비교한 결과. 다른 중개사가 더 낮은 호가로 광고를 추가한 경우처럼
+ *  광고 단위로는 "광고 추가"이지만 세대로는 "호가 인하"인 변화를 놓치지 않기 위함입니다.)
  */
 @Entity(
     tableName = "article_snapshots",
     indices = [
         Index(value = ["complexNo", "date", "articleNo"], unique = true),
         Index(value = ["complexNo", "date", "tradeTypeCode"]),
-        Index(value = ["complexNo", "propertyUid"])
+        // 세대별 호가 이력 조회용
+        Index(value = ["complexNo", "unitId"])
     ]
 )
 data class ArticleSnapshotEntity(
@@ -65,6 +71,11 @@ data class ArticleSnapshotEntity(
     val changeStatus: String = CHANGE_UNCHANGED,
     val previousPriceManwon: Long = 0L,
     val priceDiffManwon: Long = 0L,
+    // 세대 기준 변동 상태. 같은 세대의 광고는 모두 같은 값을 가집니다.
+    // 비어 있으면 이 값을 기록하기 전(v5 이하)의 기록이며, 그때는 광고 상태들로부터 추정합니다.
+    val unitChangeStatus: String = "",
+    // 세대 최저 호가의 직전 대비 변동액(만원). 월세에서 보증금이 같으면 월세 변동액.
+    val unitPriceDiffManwon: Long = 0L,
     val syncedAt: Long = System.currentTimeMillis()
 ) {
     val isRelisted: Boolean

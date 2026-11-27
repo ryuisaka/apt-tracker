@@ -6,6 +6,7 @@ import com.naverland.tracker.data.remote.dto.RemoteArticleItem
 import com.naverland.tracker.data.repository.SyncSnapshotBuilder
 import com.naverland.tracker.util.ArticleIdentityMatcher
 import com.naverland.tracker.util.ListingUnit
+import com.naverland.tracker.util.TradeStats
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -61,7 +62,9 @@ class ListingUnitAndSnapshotTest {
     private fun build(
         date: String,
         ads: List<RemoteArticleItem>,
-        previous: List<ArticleSnapshotEntity> = emptyList()
+        previous: List<ArticleSnapshotEntity> = emptyList(),
+        // 직전 기록을 넘기면 이전 날짜의 수집이 있었던 것으로 봅니다.
+        hasEarlierSnapshot: Boolean = previous.isNotEmpty()
     ) = SyncSnapshotBuilder.build(
         complexNo = complexNo,
         todayStr = date,
@@ -69,6 +72,7 @@ class ListingUnitAndSnapshotTest {
         remoteArticles = ads,
         previousActiveArticles = previous.filter { it.isActive },
         recentRemovedPool = emptyList(),
+        hasEarlierSnapshot = hasEarlierSnapshot,
         syncedAt = 0L
     )
 
@@ -93,6 +97,41 @@ class ListingUnitAndSnapshotTest {
         val byNo = day1.articleEntities.associateBy { it.articleNo }
         assertEquals(byNo.getValue("1001").unitId, byNo.getValue("1002").unitId)
         assertFalse(byNo.getValue("1001").unitId == byNo.getValue("2001").unitId)
+    }
+
+    @Test
+    fun firstListingInComplexThatHadNoListings_isNew() {
+        // 등록 후 매물이 한 건도 없던 단지: 광고 기록은 없지만 수집 자체는 성공했던 상태
+        val day1 = build("2026-11-09", emptyList())
+        assertTrue(day1.articleEntities.isEmpty())
+
+        val day2 = build(
+            "2026-11-10",
+            listOf(ad("1001", "101동", "10/20", 100000L, "가공인")),
+            previous = day1.articleEntities,
+            hasEarlierSnapshot = true
+        )
+        assertEquals(ArticleSnapshotEntity.CHANGE_NEW, day2.articleEntities.single().changeStatus)
+        assertEquals(1, day2.total.newArticleCount)
+        assertEquals(1, ListingUnit.fromArticles(day2.articleEntities).count { it.status == ArticleSnapshotEntity.CHANGE_NEW })
+    }
+
+    @Test
+    fun veryFirstSync_recordsExistingListingsAsUnchanged_evenWhenRepeatedTheSameDay() {
+        // 단지를 처음 등록한 날은 비교할 이전 기록이 없으므로, 같은 날 몇 번을 수집해도 "신규"로 세지 않음
+        val first = build("2026-11-09", listOf(ad("1001", "101동", "10/20", 100000L, "가공인")))
+        val again = build(
+            "2026-11-09",
+            listOf(
+                ad("1001", "101동", "10/20", 100000L, "가공인"),
+                ad("2001", "102동", "5/20", 90000L, "나공인")
+            ),
+            hasEarlierSnapshot = false
+        )
+
+        assertEquals(ArticleSnapshotEntity.CHANGE_UNCHANGED, first.articleEntities.single().changeStatus)
+        assertTrue(again.articleEntities.all { it.changeStatus == ArticleSnapshotEntity.CHANGE_UNCHANGED })
+        assertEquals(0, again.total.newArticleCount)
     }
 
     @Test
@@ -167,6 +206,60 @@ class ListingUnitAndSnapshotTest {
         assertEquals(ArticleSnapshotEntity.CHANGE_PRICE_DOWN, entity.changeStatus)
         assertEquals("보증금이 같으면 월세 차액을 기록", -10L, entity.priceDiffManwon)
         assertEquals(1, day2.total.priceChangedCount)
+    }
+
+    @Test
+    fun monthlyRentMinimums_areTakenAcrossAllAdsOfTheUnit() {
+        // 한 세대를 보증금 1억/월 200 과 보증금 5억/월 50 두 조건으로 올린 경우
+        val day = build(
+            "2026-11-10",
+            listOf(
+                ad("5001", "101동", "3/20", 10000L, "가공인", sameAddrCnt = 2, sameAddrMin = "1억", sameAddrMax = "5억", trade = "B2", rent = 200L),
+                ad("5002", "101동", "3/20", 50000L, "나공인", sameAddrCnt = 2, sameAddrMin = "1억", sameAddrMax = "5억", trade = "B2", rent = 50L)
+            )
+        )
+
+        assertEquals(1, day.total.rentCount)
+        assertEquals("보증금 최저", 10000L, day.total.rentMinDepositManwon)
+        assertEquals("월세 최저는 대표 광고가 아니라 세대의 모든 광고에서 구함", 50L, day.total.rentMinMonthlyManwon)
+
+        // 화면 요약도 저장된 일별 기록과 같은 계산을 사용
+        val stats = TradeStats.ofUnits(ListingUnit.fromArticles(day.articleEntities).filter { !it.isRemoved })
+        assertEquals(day.total.rentCount, stats.rentCount)
+        assertEquals(day.total.rentMinDepositManwon, stats.rentMinDepositManwon)
+        assertEquals(day.total.rentMinMonthlyManwon, stats.rentMinMonthlyManwon)
+        assertEquals(day.total.totalAdCount, stats.adCount)
+    }
+
+    @Test
+    fun screenStats_matchStoredDailySnapshot() {
+        val day = build(
+            "2026-11-10",
+            listOf(
+                ad("1001", "101동", "10/20", 100000L, "가공인", sameAddrCnt = 2, sameAddrMin = "10억", sameAddrMax = "10억 5,000"),
+                ad("1002", "101동", "10/20", 105000L, "나공인", sameAddrCnt = 2, sameAddrMin = "10억", sameAddrMax = "10억 5,000"),
+                ad("2001", "102동", "5/20", 90000L, "다공인"),
+                ad("3001", "102동", "7/20", 60000L, "다공인", trade = "B1")
+            )
+        )
+        val units = ListingUnit.fromArticles(day.articleEntities).filter { !it.isRemoved }
+
+        val all = TradeStats.ofUnits(units)
+        assertEquals(day.total.dealCount, all.dealCount)
+        assertEquals(day.total.leaseCount, all.leaseCount)
+        assertEquals(day.total.dealMinPriceManwon, all.dealMinPriceManwon)
+        assertEquals(day.total.dealMaxPriceManwon, all.dealMaxPriceManwon)
+        assertEquals(day.total.dealAvgPriceManwon, all.dealAvgPriceManwon)
+        assertEquals(day.total.leaseMinPriceManwon, all.leaseMinPriceManwon)
+        assertEquals(day.total.totalAdCount, all.adCount)
+
+        // 동을 고르면 그 동의 세대만으로 계산됨
+        val dong102 = TradeStats.ofUnits(units.filter { it.representative.buildingName == "102동" })
+        assertEquals(1, dong102.dealCount)
+        assertEquals(1, dong102.leaseCount)
+        assertEquals(90000L, dong102.dealMinPriceManwon)
+        assertEquals(90000L, dong102.dealMaxPriceManwon)
+        assertEquals(2, dong102.adCount)
     }
 
     @Test

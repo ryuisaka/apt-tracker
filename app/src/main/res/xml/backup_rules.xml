@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11 이하의 자동 백업 규칙.
+  아래에 적은 것만 백업합니다(적지 않은 것은 모두 제외).
+
+  - 설정 파일
+  - 매물 기록의 압축 사본(files/auto_backup). DB 원본(databases/)은 넣지 않습니다.
+    자동 백업은 앱당 25MB 까지이고 넘으면 알림 없이 중단되는데, 압축 사본은 원본의 몇 분의 일 크기입니다.
+    복원된 사본은 앱을 처음 켤 때 기록으로 불러옵니다(DatabaseBackupManager).
+
+  네이버 접속 세션(naver_land_session.xml, app_webview)은 다른 기기에서 쓸 값이 아니므로 넣지 않습니다.
+  없으면 앱이 다음 요청 때 새로 받습니다.
+-->
+<full-backup-content>
+    <include domain="sharedpref" path="naver_land_sync_prefs.xml" />
+    <include domain="file" path="auto_backup" />
+</full-backup-content>

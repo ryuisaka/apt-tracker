@@ -64,6 +64,55 @@ class ReferenceParsingTest {
     }
 
     @Test
+    fun leaseTransactions_readDepositEvenWhenDealPriceIsZeroNullOrMissing() {
+        // 전세 거래는 매매가 항목(dealPrice)이 0 이거나 비어서 옵니다. 값은 테스트용 가상 데이터입니다.
+        val json = JSONObject(
+            """
+            {
+              "realPriceOnMonthList": [
+                {
+                  "realPriceList": [
+                    {"tradeYear":"2026","tradeMonth":11,"tradeDate":"18","dealPrice":0,"leasePrice":80000,"rentPrice":0,"floor":20,"formattedPrice":"8억"},
+                    {"tradeYear":"2026","tradeMonth":11,"tradeDate":"13","dealPrice":null,"floor":16,"formattedPrice":"7억 5,000"},
+                    {"tradeYear":"2026","tradeMonth":11,"tradeDate":"5","floor":16,"formattedPrice":"6억 6,150"}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val rows = NaverLandResponseParser.parseRealTransactions(json, pyeong, "B1", "전세")
+
+        assertEquals(listOf(80000L, 75000L, 66150L), rows.map { it.dealPriceManwon })
+        assertEquals(listOf(0L, 0L, 0L), rows.map { it.monthlyRentManwon })
+        assertEquals(listOf("8억", "7억 5,000", "6억 6,150"), rows.map { it.formattedPrice })
+    }
+
+    @Test
+    fun monthlyRentTransactions_readDepositAndRent() {
+        val json = JSONObject(
+            """
+            {
+              "realPriceOnMonthList": [
+                {
+                  "realPriceList": [
+                    {"tradeYear":"2026","tradeMonth":11,"tradeDate":"4","dealPrice":0,"rentPrice":100,"floor":1,"formattedPrice":"5억/100"},
+                    {"tradeYear":"2026","tradeMonth":11,"tradeDate":"4","floor":28,"formattedPrice":"1억/130"}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val rows = NaverLandResponseParser.parseRealTransactions(json, pyeong, "B2", "월세")
+
+        assertEquals(listOf(50000L, 10000L), rows.map { it.dealPriceManwon })
+        assertEquals(listOf(100L, 130L), rows.map { it.monthlyRentManwon })
+    }
+
+    @Test
     fun realTransactions_unexpectedShape_returnsEmptyAndShapeExplainsWhy() {
         val json = JSONObject("""{"chartData":{"xAxis":[1,2],"series":[{"name":"매매"}]},"isMore":false}""")
 

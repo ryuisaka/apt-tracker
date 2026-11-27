@@ -157,4 +157,49 @@ class HistoryAlertCsvTest {
         assertEquals(3, dailyLines.size)
         assertTrue("같은 날짜에서는 전체 집계가 먼저", dailyLines[1].startsWith("2026-11-10,전체,5,0,0,9"))
     }
+
+    @Test
+    fun csv_writtenDayByDay_equalsTheWholeExport() {
+        val day1 = listOf(
+            row("2026-11-09", "2", 120000L, unitId = "U2"),
+            row("2026-11-09", "1", 121000L, unitId = "U1", desc = "남향, 올수리")
+        )
+        val day2 = listOf(
+            row("2026-11-10", "3", 99000L, unitId = "U3", status = ArticleSnapshotEntity.CHANGE_NEW),
+            row("2026-11-10", "1", 120000L, unitId = "U1", status = ArticleSnapshotEntity.CHANGE_PRICE_DOWN, diff = -1000L)
+        )
+
+        // 내보내기는 머리글을 쓴 뒤 하루치씩 본문을 이어 씁니다. 결과는 한 번에 만든 것과 같아야 합니다.
+        val pieceByPiece = CsvExporter.articleSnapshotsHeader() +
+            CsvExporter.articleSnapshotRows(day1) +
+            CsvExporter.articleSnapshotRows(day2)
+
+        assertEquals(CsvExporter.articleSnapshotsCsv(day2 + day1), pieceByPiece)
+        assertEquals("머리글 + 4건", 5, pieceByPiece.trimEnd().split("\r\n").size)
+        assertEquals("", CsvExporter.articleSnapshotRows(emptyList()))
+    }
+
+    @Test
+    fun csv_keepsFormulaLikeTextAsTextButLeavesNumbersAlone() {
+        assertEquals("'=급매= 올수리", CsvExporter.neutralizeFormula("=급매= 올수리"))
+        assertEquals("'-입주협의-", CsvExporter.neutralizeFormula("-입주협의-"))
+        assertEquals("'+확장", CsvExporter.neutralizeFormula("+확장"))
+        assertEquals("'@문의", CsvExporter.neutralizeFormula("@문의"))
+        assertEquals("남향 올수리", CsvExporter.neutralizeFormula("남향 올수리"))
+        assertEquals("", CsvExporter.neutralizeFormula(""))
+
+        val csv = CsvExporter.articleSnapshotsCsv(
+            listOf(
+                row(
+                    "2026-11-10", "1", 118000L,
+                    status = ArticleSnapshotEntity.CHANGE_PRICE_DOWN,
+                    diff = -2000L,
+                    desc = "=급매=, 올수리"
+                )
+            )
+        )
+        val line = csv.trimEnd().split("\r\n")[1]
+        assertTrue("설명은 글자로 보호", line.endsWith("\"'=급매=, 올수리\""))
+        assertTrue("음수 변동액은 숫자 그대로", line.contains(",-2000,"))
+    }
 }

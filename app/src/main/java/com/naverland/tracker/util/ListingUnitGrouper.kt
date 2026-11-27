@@ -269,19 +269,26 @@ object ListingUnitGrouper {
         val adCount: Int,
         val minPriceManwon: Long,
         val maxPriceManwon: Long,
-        val statuses: Set<String>
+        /** 세대의 광고 중 가장 낮은 월세(월세 금액이 있는 광고가 없으면 0). 대표 광고의 월세와 다를 수 있습니다. */
+        val minRentPriceManwon: Long,
+        /** 세대 기준 변동 상태 (세대의 최저 호가를 직전 기록과 비교한 결과) */
+        val status: String,
+        /** 세대 최저 호가의 변동액(만원). 월세에서 보증금이 같으면 월세 변동액. */
+        val priceDiffManwon: Long,
+        /** 상태의 근거로 보여줄 광고. 재등록이면 다시 올라온 광고(이전 매물번호·이전 호가를 가짐)입니다. */
+        val statusArticle: ArticleSnapshotEntity
     ) {
         val tradeTypeCode: String get() = representative.tradeTypeCode
         val areaNo: String get() = representative.areaNo
 
         val isNew: Boolean
-            get() = ArticleSnapshotEntity.CHANGE_NEW in statuses
+            get() = status == ArticleSnapshotEntity.CHANGE_NEW
 
         val isRelisted: Boolean
-            get() = statuses.any { it in RELISTED_STATUSES }
+            get() = status in RELISTED_STATUSES
 
         val isPriceChanged: Boolean
-            get() = statuses.any { it in PRICE_CHANGED_STATUSES }
+            get() = status in PRICE_CHANGED_STATUSES
     }
 
     /** 광고 목록(같은 상태군: 모두 활성 또는 모두 종료)을 세대 단위로 요약합니다. */
@@ -296,16 +303,43 @@ object ListingUnitGrouper {
                     .thenByDescending { it.articleFeatureDesc.isNotBlank() }
                     .thenBy { it.articleNo }
             ) ?: members.first()
+
+            // 세대 기준 상태가 기록되어 있으면 그 값을 쓰고, 없으면(기록하기 전의 옛 기록) 광고 상태들로부터 추정합니다.
+            val recorded = members.firstOrNull { it.unitChangeStatus.isNotBlank() }
+            val status = recorded?.unitChangeStatus ?: legacyUnitStatus(members.map { it.changeStatus }.toSet())
+            val statusArticle = members.firstOrNull { it.changeStatus == status }
+                ?: members.firstOrNull { it.changeStatus in RELISTED_STATUSES }.takeIf { status in RELISTED_STATUSES }
+                ?: representative
+
             UnitSummary(
                 unitId = unitId,
                 representative = representative,
                 adCount = members.size,
                 minPriceManwon = priced.minOfOrNull { it.priceManwon } ?: 0L,
                 maxPriceManwon = priced.maxOfOrNull { it.priceManwon } ?: 0L,
-                statuses = members.map { it.changeStatus }.toSet()
+                minRentPriceManwon = members.map { it.rentPriceManwon }.filter { it > 0L }.minOrNull() ?: 0L,
+                status = status,
+                priceDiffManwon = recorded?.unitPriceDiffManwon ?: statusArticle.priceDiffManwon,
+                statusArticle = statusArticle
             )
         }
     }
+
+    /**
+     * 세대 기준 상태가 기록되지 않은 옛 기록용: 세대 안의 광고 상태 중 우선순위가 가장 높은 것을 세대 상태로 봅니다.
+     * (광고 단위 변동을 세대의 변동처럼 보여주므로 정확하지 않을 수 있습니다.)
+     */
+    private fun legacyUnitStatus(adStatuses: Set<String>): String =
+        LEGACY_STATUS_PRIORITY.firstOrNull { it in adStatuses } ?: ArticleSnapshotEntity.CHANGE_UNCHANGED
+
+    private val LEGACY_STATUS_PRIORITY = listOf(
+        ArticleSnapshotEntity.CHANGE_NEW,
+        ArticleSnapshotEntity.CHANGE_RELISTED_PRICE_DOWN,
+        ArticleSnapshotEntity.CHANGE_PRICE_DOWN,
+        ArticleSnapshotEntity.CHANGE_RELISTED_PRICE_UP,
+        ArticleSnapshotEntity.CHANGE_PRICE_UP,
+        ArticleSnapshotEntity.CHANGE_RELISTED
+    )
 
     val RELISTED_STATUSES = setOf(
         ArticleSnapshotEntity.CHANGE_RELISTED,

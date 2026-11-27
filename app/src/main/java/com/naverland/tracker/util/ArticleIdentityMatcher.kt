@@ -125,12 +125,18 @@ object ArticleIdentityMatcher {
      * 1) 직전 스냅샷의 활성 매물(previousActiveArticles) 및
      * 2) 최근 삭제/종료 이력 매물(recentHistoricalPool)과 대조하여
      * 신규(NEW) / 재등록(RELISTED*) / 호가변동(PRICE_UP/DOWN) / 유지(UNCHANGED) / 삭제(REMOVED)를 정밀 판별합니다.
+     *
+     * @param isFirstSnapshot 비교할 이전 날짜의 수집 기록이 전혀 없는 최초 수집인지.
+     *   최초 수집에서는 모든 광고를 "신규"가 아닌 "유지"로 기록합니다.
+     *   (직전 광고 목록이 비어 있다는 것만으로는 판단할 수 없습니다. 매물이 0건이던 단지에
+     *   처음 나온 매물은 직전 목록이 비어 있어도 신규입니다.)
      */
     fun matchArticles(
         complexNo: String,
         todayStr: String,
         currentItems: List<RemoteArticleItem>,
         previousActiveArticles: List<ArticleSnapshotEntity>,
+        isFirstSnapshot: Boolean,
         recentRemovedPool: List<ArticleSnapshotEntity> = emptyList()
     ): MatchingOutput {
         val prevActiveByArticleNo = previousActiveArticles.associateBy { it.articleNo }
@@ -182,11 +188,23 @@ object ArticleIdentityMatcher {
         }
         val disappearedArticleNos = disappearedFromPrev.map { it.articleNo }.toHashSet()
 
+        // 종료로 기록됐던 광고가 같은 매물번호로 다시 수집된 경우(일시 미노출, 또는 수집 누락 뒤 복귀)는
+        // 유사도 점수와 무관하게 같은 광고로 이어 붙입니다. 같은 번호가 여러 번 종료됐으면 가장 최근 기록을 씁니다.
+        val latestRemovedByArticleNo = recentRemovedPool
+            .groupBy { it.articleNo }
+            .mapValues { (_, records) -> records.maxByOrNull { it.date }!! }
+        val reappearedMatches = HashMap<Int, ArticleSnapshotEntity>() // currentIdx -> 종료 기록
+        unmatchedCurrentItems.forEachIndexed { idx, item ->
+            latestRemovedByArticleNo[item.articleNo]?.let { reappearedMatches[idx] = it }
+        }
+        val reappearedArticleNos = reappearedMatches.values.map { it.articleNo }.toHashSet()
+
         val candidatePool = mutableListOf<ArticleSnapshotEntity>()
         candidatePool.addAll(disappearedFromPrev)
         for (hist in recentRemovedPool) {
             if (!disappearedArticleNos.contains(hist.articleNo) &&
                 !directMatchedArticleNos.contains(hist.articleNo) &&
+                !reappearedArticleNos.contains(hist.articleNo) &&
                 (hist.propertyUid.isBlank() || !activePropertyUids.contains(hist.propertyUid))
             ) {
                 candidatePool.add(hist)
@@ -202,6 +220,7 @@ object ArticleIdentityMatcher {
 
         val scoredPairs = mutableListOf<CandidatePair>()
         for (cIdx in unmatchedCurrentItems.indices) {
+            if (reappearedMatches.containsKey(cIdx)) continue // 같은 번호로 이미 이어 붙임
             val cur = unmatchedCurrentItems[cIdx]
             val curFloor = parseFloorSpec(cur.floorInfo)
 
@@ -237,8 +256,32 @@ object ArticleIdentityMatcher {
             val item = unmatchedCurrentItems[cIdx]
             val floorSpec = parseFloorSpec(item.floorInfo)
             val relistPair = relistMatches[cIdx]
+            val reappearedFrom = reappearedMatches[cIdx]
 
-            if (relistPair != null) {
+            if (reappearedFrom != null) {
+                val priceDiff = effectivePriceDiff(item, reappearedFrom)
+                resultsByArticleNo[item.articleNo] = MatchedArticleResult(
+                    item = item,
+                    propertyUid = reappearedFrom.propertyUid.ifBlank {
+                        buildDeterministicUid(complexNo, item, floorSpec, 1)
+                    },
+                    changeStatus = when {
+                        priceDiff < 0L -> ArticleSnapshotEntity.CHANGE_RELISTED_PRICE_DOWN
+                        priceDiff > 0L -> ArticleSnapshotEntity.CHANGE_RELISTED_PRICE_UP
+                        else -> ArticleSnapshotEntity.CHANGE_RELISTED
+                    },
+                    // 이전 매물번호가 자기 번호와 같으면 "같은 번호로 다시 노출"된 광고입니다.
+                    previousArticleNo = reappearedFrom.articleNo,
+                    previousPriceManwon = reappearedFrom.priceManwon,
+                    priceDiffManwon = priceDiff,
+                    // 새 번호로 다시 올린 것이 아니므로 재등록 횟수는 늘리지 않습니다.
+                    relistCount = reappearedFrom.relistCount,
+                    isExactFloor = floorSpec.isExactFloor,
+                    floorClusterLabel = "",
+                    matchConfidenceScore = 100,
+                    previousUnitId = reappearedFrom.effectiveUnitId
+                )
+            } else if (relistPair != null) {
                 val (prevEntity, score) = relistPair
                 val priceDiff = effectivePriceDiff(item, prevEntity)
                 val relistStatus = when {
@@ -263,8 +306,7 @@ object ArticleIdentityMatcher {
                     previousUnitId = prevEntity.effectiveUnitId
                 )
             } else {
-                val isFirstSnapshotEver = previousActiveArticles.isEmpty() && recentRemovedPool.isEmpty()
-                val status = if (isFirstSnapshotEver) {
+                val status = if (isFirstSnapshot) {
                     ArticleSnapshotEntity.CHANGE_UNCHANGED
                 } else {
                     ArticleSnapshotEntity.CHANGE_NEW

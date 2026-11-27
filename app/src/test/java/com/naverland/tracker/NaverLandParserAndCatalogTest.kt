@@ -55,7 +55,8 @@ class NaverLandParserAndCatalogTest {
             complexNo = "162257",
             todayStr = "2026-11-10",
             currentItems = bundle.articles,
-            previousActiveArticles = yesterdayArticles
+            previousActiveArticles = yesterdayArticles,
+            isFirstSnapshot = false
         )
 
         // 1. 삭제 후 매물번호가 바뀌고 가격이 인하된 매물 (#261088777 -> #261100301) 식별 검증
@@ -139,7 +140,8 @@ class NaverLandParserAndCatalogTest {
             complexNo = "162257",
             todayStr = "2026-11-10",
             currentItems = listOf(todayDifferentVagueUnit),
-            previousActiveArticles = listOf(yesterdayVagueUnit)
+            previousActiveArticles = listOf(yesterdayVagueUnit),
+            isFirstSnapshot = false
         )
 
         assertEquals(1, output.activeResults.size)

@@ -80,6 +80,20 @@ interface ComplexDao {
     )
     fun observeAllAreaSnapshots(complexNo: String): Flow<List<DailySnapshotEntity>>
 
+    /**
+     * 해당 날짜 이전에 수집에 성공한 날이 있는지.
+     * 일별 기록은 매물이 0건이던 날에도 남으므로, 광고 기록 유무와 달리 "처음 수집인지"를 정확히 알 수 있습니다.
+     */
+    @Query(
+        """
+        SELECT EXISTS(
+          SELECT 1 FROM daily_snapshots
+          WHERE complexNo = :complexNo AND date < :targetDate
+        )
+        """
+    )
+    suspend fun hasSnapshotBefore(complexNo: String, targetDate: String): Boolean
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDailySnapshots(snapshots: List<DailySnapshotEntity>)
 
@@ -118,18 +132,26 @@ interface ComplexDao {
     /**
      * 며칠 전 삭제(REMOVED)되었다가 다시 올라오는 매물까지 추적하기 위해
      * 최근 삭제 이력 매물 풀을 조회합니다.
+     *
+     * @param sinceDate 이 날짜(포함)부터의 종료 기록만 봅니다. 기간을 두지 않으면 몇 달 전에 종료된
+     *   매물과 조건이 비슷한 새 매물이 "재등록"으로 판정됩니다.
      */
     @Query(
         """
-        SELECT * FROM article_snapshots 
-        WHERE complexNo = :complexNo 
-          AND date < :targetDate 
+        SELECT * FROM article_snapshots
+        WHERE complexNo = :complexNo
+          AND date >= :sinceDate
+          AND date < :targetDate
           AND changeStatus = 'REMOVED'
         ORDER BY date DESC
-        LIMIT 200
+        LIMIT 1000
         """
     )
-    suspend fun getRecentRemovedArticles(complexNo: String, targetDate: String): List<ArticleSnapshotEntity>
+    suspend fun getRecentRemovedArticles(
+        complexNo: String,
+        targetDate: String,
+        sinceDate: String
+    ): List<ArticleSnapshotEntity>
 
     @Query(
         """
@@ -191,9 +213,13 @@ interface ComplexDao {
     )
     fun observeUnitHistory(complexNo: String, unitId: String): Flow<List<ArticleSnapshotEntity>>
 
-    // --- 내보내기용 전체 조회 ---
-    @Query("SELECT * FROM article_snapshots WHERE complexNo = :complexNo ORDER BY date ASC")
-    suspend fun getAllArticleSnapshots(complexNo: String): List<ArticleSnapshotEntity>
+    // --- 내보내기용 조회 ---
+    // 매물 기록은 전 기간을 한 번에 읽지 않고, 날짜 목록을 받은 뒤 하루치씩 읽습니다.
+    @Query("SELECT DISTINCT date FROM article_snapshots WHERE complexNo = :complexNo ORDER BY date ASC")
+    suspend fun getArticleSnapshotDates(complexNo: String): List<String>
+
+    @Query("SELECT * FROM article_snapshots WHERE complexNo = :complexNo AND date = :date")
+    suspend fun getArticleSnapshotsByDate(complexNo: String, date: String): List<ArticleSnapshotEntity>
 
     @Query("SELECT * FROM daily_snapshots WHERE complexNo = :complexNo ORDER BY date ASC")
     suspend fun getAllDailySnapshots(complexNo: String): List<DailySnapshotEntity>
@@ -262,6 +288,22 @@ interface ComplexDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSyncLog(log: SyncLogEntity): Long
 
+    /** 가장 최근 [keep]건만 남기고 오래된 동기화 기록을 지웁니다. */
+    @Query(
+        """
+        DELETE FROM sync_logs
+        WHERE id NOT IN (SELECT id FROM sync_logs ORDER BY startedAt DESC, id DESC LIMIT :keep)
+        """
+    )
+    suspend fun pruneSyncLogs(keep: Int)
+
+    /** 동기화 기록을 남기고, 기록이 끝없이 쌓이지 않도록 오래된 것을 정리합니다. */
+    @Transaction
+    suspend fun recordSyncLog(log: SyncLogEntity, keep: Int) {
+        insertSyncLog(log)
+        pruneSyncLogs(keep)
+    }
+
     @Transaction
     suspend fun deleteComplexAllData(complexNo: String) {
         deleteArticleSnapshotsForComplex(complexNo)
@@ -269,5 +311,59 @@ interface ComplexDao {
         deleteRealTransactionsForComplex(complexNo)
         deleteOfficialPricesForComplex(complexNo)
         deleteComplex(complexNo)
+    }
+
+    // --- 백업 · 복원 ---
+    @Query("SELECT COUNT(*) FROM complexes")
+    suspend fun countComplexes(): Int
+
+    @Query("SELECT COUNT(DISTINCT date) FROM daily_snapshots")
+    suspend fun countSnapshotDays(): Int
+
+    @Query("SELECT MIN(date) FROM daily_snapshots")
+    suspend fun getFirstSnapshotDate(): String?
+
+    @Query("SELECT MAX(date) FROM daily_snapshots")
+    suspend fun getLastSnapshotDate(): String?
+
+    @Query("SELECT * FROM real_transactions WHERE complexNo = :complexNo")
+    suspend fun getRealTransactions(complexNo: String): List<RealTransactionEntity>
+
+    @Query("SELECT * FROM official_prices WHERE complexNo = :complexNo")
+    suspend fun getOfficialPrices(complexNo: String): List<OfficialPriceEntity>
+
+    @Query("SELECT * FROM sync_logs ORDER BY id ASC")
+    suspend fun getAllSyncLogs(): List<SyncLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSyncLogs(logs: List<SyncLogEntity>)
+
+    @Query("DELETE FROM complexes")
+    suspend fun deleteAllComplexes()
+
+    @Query("DELETE FROM daily_snapshots")
+    suspend fun deleteAllDailySnapshots()
+
+    @Query("DELETE FROM article_snapshots")
+    suspend fun deleteAllArticleSnapshots()
+
+    @Query("DELETE FROM real_transactions")
+    suspend fun deleteAllRealTransactions()
+
+    @Query("DELETE FROM official_prices")
+    suspend fun deleteAllOfficialPrices()
+
+    @Query("DELETE FROM sync_logs")
+    suspend fun deleteAllSyncLogs()
+
+    /** 모든 기록을 지웁니다. 백업에서 복원할 때 같은 트랜잭션 안에서 새 기록을 넣기 직전에만 씁니다. */
+    @Transaction
+    suspend fun deleteEverything() {
+        deleteAllArticleSnapshots()
+        deleteAllDailySnapshots()
+        deleteAllRealTransactions()
+        deleteAllOfficialPrices()
+        deleteAllSyncLogs()
+        deleteAllComplexes()
     }
 }

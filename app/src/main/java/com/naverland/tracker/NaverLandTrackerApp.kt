@@ -1,6 +1,7 @@
 package com.naverland.tracker
 
 import android.app.Application
+import com.naverland.tracker.data.backup.DatabaseBackupManager
 import com.naverland.tracker.data.local.AppDatabase
 import com.naverland.tracker.data.local.SyncPreferences
 import com.naverland.tracker.data.remote.NaverLandRemoteDataSource
@@ -45,7 +46,8 @@ class NaverLandTrackerApp : Application() {
         repository = ComplexRepository(
             complexDao = database.complexDao(),
             remoteDataSource = remoteDataSource,
-            syncPreferences = syncPreferences
+            syncPreferences = syncPreferences,
+            backupManager = DatabaseBackupManager(this, database)
         )
         syncScheduleManager = SyncScheduleManager(this, syncPreferences)
 
@@ -54,6 +56,8 @@ class NaverLandTrackerApp : Application() {
         syncScheduleManager.applyCurrentSchedule()
 
         appScope.launch {
+            // 순서가 중요합니다: 자동 백업으로 돌아온 기록이 있으면 먼저 복원해야 예시 단지를 새로 넣지 않습니다.
+            repository.prepareBackupOnStartup()
             repository.ensureDefaultComplex()
         }
     }
