@@ -269,6 +269,8 @@ object ListingUnitGrouper {
         val adCount: Int,
         val minPriceManwon: Long,
         val maxPriceManwon: Long,
+        /** 세대의 광고 중 가장 낮은 월세(월세 금액이 있는 광고가 없으면 0). 대표 광고의 월세와 다를 수 있습니다. */
+        val minRentPriceManwon: Long,
         val statuses: Set<String>
     ) {
         val tradeTypeCode: String get() = representative.tradeTypeCode
@@ -302,6 +304,7 @@ object ListingUnitGrouper {
                 adCount = members.size,
                 minPriceManwon = priced.minOfOrNull { it.priceManwon } ?: 0L,
                 maxPriceManwon = priced.maxOfOrNull { it.priceManwon } ?: 0L,
+                minRentPriceManwon = members.map { it.rentPriceManwon }.filter { it > 0L }.minOrNull() ?: 0L,
                 statuses = members.map { it.changeStatus }.toSet()
             )
         }

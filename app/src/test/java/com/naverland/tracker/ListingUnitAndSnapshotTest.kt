@@ -6,6 +6,7 @@ import com.naverland.tracker.data.remote.dto.RemoteArticleItem
 import com.naverland.tracker.data.repository.SyncSnapshotBuilder
 import com.naverland.tracker.util.ArticleIdentityMatcher
 import com.naverland.tracker.util.ListingUnit
+import com.naverland.tracker.util.TradeStats
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -205,6 +206,60 @@ class ListingUnitAndSnapshotTest {
         assertEquals(ArticleSnapshotEntity.CHANGE_PRICE_DOWN, entity.changeStatus)
         assertEquals("보증금이 같으면 월세 차액을 기록", -10L, entity.priceDiffManwon)
         assertEquals(1, day2.total.priceChangedCount)
+    }
+
+    @Test
+    fun monthlyRentMinimums_areTakenAcrossAllAdsOfTheUnit() {
+        // 한 세대를 보증금 1억/월 200 과 보증금 5억/월 50 두 조건으로 올린 경우
+        val day = build(
+            "2026-11-10",
+            listOf(
+                ad("5001", "101동", "3/20", 10000L, "가공인", sameAddrCnt = 2, sameAddrMin = "1억", sameAddrMax = "5억", trade = "B2", rent = 200L),
+                ad("5002", "101동", "3/20", 50000L, "나공인", sameAddrCnt = 2, sameAddrMin = "1억", sameAddrMax = "5억", trade = "B2", rent = 50L)
+            )
+        )
+
+        assertEquals(1, day.total.rentCount)
+        assertEquals("보증금 최저", 10000L, day.total.rentMinDepositManwon)
+        assertEquals("월세 최저는 대표 광고가 아니라 세대의 모든 광고에서 구함", 50L, day.total.rentMinMonthlyManwon)
+
+        // 화면 요약도 저장된 일별 기록과 같은 계산을 사용
+        val stats = TradeStats.ofUnits(ListingUnit.fromArticles(day.articleEntities).filter { !it.isRemoved })
+        assertEquals(day.total.rentCount, stats.rentCount)
+        assertEquals(day.total.rentMinDepositManwon, stats.rentMinDepositManwon)
+        assertEquals(day.total.rentMinMonthlyManwon, stats.rentMinMonthlyManwon)
+        assertEquals(day.total.totalAdCount, stats.adCount)
+    }
+
+    @Test
+    fun screenStats_matchStoredDailySnapshot() {
+        val day = build(
+            "2026-11-10",
+            listOf(
+                ad("1001", "101동", "10/20", 100000L, "가공인", sameAddrCnt = 2, sameAddrMin = "10억", sameAddrMax = "10억 5,000"),
+                ad("1002", "101동", "10/20", 105000L, "나공인", sameAddrCnt = 2, sameAddrMin = "10억", sameAddrMax = "10억 5,000"),
+                ad("2001", "102동", "5/20", 90000L, "다공인"),
+                ad("3001", "102동", "7/20", 60000L, "다공인", trade = "B1")
+            )
+        )
+        val units = ListingUnit.fromArticles(day.articleEntities).filter { !it.isRemoved }
+
+        val all = TradeStats.ofUnits(units)
+        assertEquals(day.total.dealCount, all.dealCount)
+        assertEquals(day.total.leaseCount, all.leaseCount)
+        assertEquals(day.total.dealMinPriceManwon, all.dealMinPriceManwon)
+        assertEquals(day.total.dealMaxPriceManwon, all.dealMaxPriceManwon)
+        assertEquals(day.total.dealAvgPriceManwon, all.dealAvgPriceManwon)
+        assertEquals(day.total.leaseMinPriceManwon, all.leaseMinPriceManwon)
+        assertEquals(day.total.totalAdCount, all.adCount)
+
+        // 동을 고르면 그 동의 세대만으로 계산됨
+        val dong102 = TradeStats.ofUnits(units.filter { it.representative.buildingName == "102동" })
+        assertEquals(1, dong102.dealCount)
+        assertEquals(1, dong102.leaseCount)
+        assertEquals(90000L, dong102.dealMinPriceManwon)
+        assertEquals(90000L, dong102.dealMaxPriceManwon)
+        assertEquals(2, dong102.adCount)
     }
 
     @Test

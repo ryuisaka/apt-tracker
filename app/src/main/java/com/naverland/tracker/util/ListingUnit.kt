@@ -15,7 +15,9 @@ data class ListingUnit(
     val status: String,
     val adCount: Int,
     val minPriceManwon: Long,
-    val maxPriceManwon: Long
+    val maxPriceManwon: Long,
+    /** 세대의 광고 중 가장 낮은 월세(없으면 0) */
+    val minRentPriceManwon: Long = 0L
 ) {
     val isRemoved: Boolean get() = status == ArticleSnapshotEntity.CHANGE_REMOVED
     val isRelisted: Boolean get() = status in ListingUnitGrouper.RELISTED_STATUSES
@@ -65,7 +67,8 @@ data class ListingUnit(
                     status = status,
                     adCount = members.size,
                     minPriceManwon = summary.minPriceManwon,
-                    maxPriceManwon = summary.maxPriceManwon
+                    maxPriceManwon = summary.maxPriceManwon,
+                    minRentPriceManwon = summary.minRentPriceManwon
                 )
             }
         }

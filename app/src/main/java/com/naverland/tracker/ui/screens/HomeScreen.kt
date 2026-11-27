@@ -569,8 +569,9 @@ private fun ComplexSummaryCard(
                     modifier = Modifier.weight(1f),
                     label = "월세",
                     count = complex.rentCount,
+                    // 보증금 최저와 월세 최저는 서로 다른 매물의 값일 수 있으므로 각각의 하한으로 표시
                     priceRangeText = if (complex.rentMinDepositManwon > 0) {
-                        "${PriceParser.formatShortEok(complex.rentMinDepositManwon)}/${complex.rentMinMonthlyManwon}만~"
+                        "${PriceParser.formatShortEok(complex.rentMinDepositManwon)}~ / ${complex.rentMinMonthlyManwon}만~"
                     } else "-",
                     accentColor = RentOrange
                 )

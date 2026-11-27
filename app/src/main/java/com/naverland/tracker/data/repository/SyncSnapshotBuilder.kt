@@ -6,7 +6,7 @@ import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.remote.dto.RemoteArticleItem
 import com.naverland.tracker.util.ArticleIdentityMatcher
 import com.naverland.tracker.util.ListingUnitGrouper
-import kotlin.math.roundToLong
+import com.naverland.tracker.util.TradeStats
 
 /**
  * 오늘 수집한 광고 목록과 직전 기록을 비교해 오늘자 스냅샷(광고별 기록 + 일별 통계)을 만듭니다.
@@ -226,31 +226,26 @@ object SyncSnapshotBuilder {
         removedUnitCount: Int,
         syncedAt: Long
     ): DailySnapshotEntity {
-        val deals = units.filter { it.tradeTypeCode == "A1" }
-        val leases = units.filter { it.tradeTypeCode == "B1" }
-        val rents = units.filter { it.tradeTypeCode == "B2" }
-
-        // 호가가 없는(0) 세대는 최저/최고/평균 계산에서 제외
-        val dealPrices = deals.map { it.minPriceManwon }.filter { it > 0L }
-        val leasePrices = leases.map { it.minPriceManwon }.filter { it > 0L }
+        // 거래유형별 건수·호가 범위는 화면 요약과 같은 계산을 씁니다.
+        val stats = TradeStats.ofSummaries(units)
 
         return DailySnapshotEntity(
             complexNo = complexNo,
             date = date,
             areaNo = areaNo,
             areaName = areaName,
-            dealCount = deals.size,
-            leaseCount = leases.size,
-            rentCount = rents.size,
+            dealCount = stats.dealCount,
+            leaseCount = stats.leaseCount,
+            rentCount = stats.rentCount,
             totalAdCount = adCount,
-            dealMinPriceManwon = dealPrices.minOrNull() ?: 0L,
-            dealMaxPriceManwon = dealPrices.maxOrNull() ?: 0L,
-            dealAvgPriceManwon = if (dealPrices.isNotEmpty()) dealPrices.average().roundToLong() else 0L,
-            leaseMinPriceManwon = leasePrices.minOrNull() ?: 0L,
-            leaseMaxPriceManwon = leasePrices.maxOrNull() ?: 0L,
-            leaseAvgPriceManwon = if (leasePrices.isNotEmpty()) leasePrices.average().roundToLong() else 0L,
-            rentMinDepositManwon = rents.map { it.representative.priceManwon }.filter { it > 0L }.minOrNull() ?: 0L,
-            rentMinMonthlyManwon = rents.map { it.representative.rentPriceManwon }.filter { it > 0L }.minOrNull() ?: 0L,
+            dealMinPriceManwon = stats.dealMinPriceManwon,
+            dealMaxPriceManwon = stats.dealMaxPriceManwon,
+            dealAvgPriceManwon = stats.dealAvgPriceManwon,
+            leaseMinPriceManwon = stats.leaseMinPriceManwon,
+            leaseMaxPriceManwon = stats.leaseMaxPriceManwon,
+            leaseAvgPriceManwon = stats.leaseAvgPriceManwon,
+            rentMinDepositManwon = stats.rentMinDepositManwon,
+            rentMinMonthlyManwon = stats.rentMinMonthlyManwon,
             newArticleCount = units.count { it.isNew },
             relistedArticleCount = units.count { it.isRelisted },
             removedArticleCount = removedUnitCount,
