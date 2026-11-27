@@ -56,14 +56,14 @@ class SyncScheduleManager(
         }
 
         val nextRunMillis = DailySchedule.nextRunMillis(settings.syncHour, settings.syncMinute)
-        val initialDelayMillis = (nextRunMillis - System.currentTimeMillis()).coerceAtLeast(0L)
         syncPreferences.updateNextRunMillis(nextRunMillis)
 
-        // 안전망: 알람이 누락된 날을 대비한 24시간 주기 작업.
-        // 초기 지연은 첫 실행에만 적용되고 그 뒤로는 "직전 실행 + 24시간"에 돌기 때문에 설정 시각과
-        // 정확히 맞지는 않습니다. 정시 실행은 알람이 맡고, 겹치는 실행은 저장소가 건너뜁니다.
+        // 안전망: 알람이 누락된 날을 대비한 24시간 주기 작업. 겹치는 실행은 저장소가 건너뜁니다.
+        // 다음 실행 시각은 초기 지연이 아니라 "다음 예정 시각"으로 직접 지정합니다.
+        // 초기 지연은 처음 등록한 시각을 기준으로 계산되기 때문에, 첫 실행 전에 설정을 바꾸면
+        // (등록 시각 + 새 지연)이 이미 지난 시각이 되어 저장하는 순간 동기화가 한 번 더 돌았습니다.
         val periodicRequest = PeriodicWorkRequestBuilder<DailySyncWorker>(24, TimeUnit.HOURS)
-            .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+            .setNextScheduleTimeOverride(nextRunMillis)
             .setConstraints(buildConstraints(settings.wifiOnly))
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
             .setInputData(triggerData(ComplexRepository.TRIGGER_WORK_MANAGER))
