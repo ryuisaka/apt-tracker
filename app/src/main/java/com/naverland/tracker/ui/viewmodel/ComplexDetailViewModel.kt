@@ -15,6 +15,7 @@ import com.naverland.tracker.data.remote.ReferenceReport
 import android.net.Uri
 import com.naverland.tracker.util.CsvExporter
 import com.naverland.tracker.util.ListingUnit
+import com.naverland.tracker.util.TradeStats
 import com.naverland.tracker.util.UnitHistoryPoint
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -155,27 +156,39 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // 단지에 존재하는 동(Building) 목록 자동 추출 (예: ["101동", "102동", ..., "112동"])
+    // 이 단지의 실거래가·공시가격 전체 (평형·동·연도 조건을 걸기 전)
+    private val allRealTransactions: StateFlow<List<RealTransactionEntity>> = _selectedComplexNo
+        .flatMapLatest { no ->
+            if (no.isBlank()) flowOf(emptyList()) else repository.observeRealTransactions(no)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val allOfficialPrices: StateFlow<List<OfficialPriceEntity>> = _selectedComplexNo
+        .flatMapLatest { no ->
+            if (no.isBlank()) flowOf(emptyList()) else repository.observeOfficialPrices(no)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 공시가격이 수집된 기준연도 목록 (최신순). 연도 선택 칩은 이 목록으로 만듭니다. */
+    val officialPriceYears: StateFlow<List<Int>> = allOfficialPrices
+        .map { prices -> prices.map { it.baseYear }.distinct().sortedDescending() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // 동(Building) 선택 목록. 실제로 수집된 매물·공시가격·실거래 기록에 나온 동만 보여줍니다(이름을 지어내지 않음).
     val buildingList: StateFlow<List<String>> = combine(
         allLatestArticles,
-        complex
-    ) { articles, complexEntity ->
-        val fromArticles = articles.map { it.buildingName.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-
-        val list = if (fromArticles.isNotEmpty()) {
-            fromArticles
-        } else {
-            val dongCount = complexEntity?.totalDongCount ?: 0
-            if (dongCount > 0) (1..dongCount).map { "${100 + it}동" } else emptyList()
-        }
-
-        list.sortedWith { a, b ->
-            val numA = a.filter { it.isDigit() }.toIntOrNull() ?: 0
-            val numB = b.filter { it.isDigit() }.toIntOrNull() ?: 0
-            numA.compareTo(numB)
-        }
+        allOfficialPrices,
+        allRealTransactions
+    ) { articles, officialPrices, transactions ->
+        (articles.map { it.buildingName } + officialPrices.map { it.dongName } + transactions.map { it.buildingName })
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !isComplexWideLabel(it) }
+            .distinctBy { normalizeDong(it) }
+            .sortedWith(
+                compareBy<String> { NaverLandResponseParser.extractPrimaryNumber(it) }
+                    .thenBy { NaverLandResponseParser.extractSecondaryNumber(it) }
+                    .thenBy { it }
+            )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private data class ArticleFilterCriteria(
@@ -238,15 +251,27 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val articleChangeSummary: StateFlow<Map<String, Int>> = combine(
+    // 선택한 평형·동에 해당하는 세대 (거래유형·변동 조건은 걸지 않음)
+    private val unitsInSelectedAreaAndBuilding: StateFlow<List<ListingUnit>> = combine(
         allUnits,
         _selectedAreaNo,
         _selectedBuilding
     ) { units, areaNo, building ->
-        val filtered = units.filter {
+        units.filter {
             (areaNo == "ALL" || it.representative.areaNo == areaNo) &&
                 (building == "ALL" || normalizeDong(it.representative.buildingName) == normalizeDong(building))
         }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * 선택한 날짜·평형·동의 거래유형별 현황(건수, 호가 범위).
+     * 목록과 같은 세대 목록에서 바로 계산하므로, 동을 골랐을 때도 요약 수치가 목록과 어긋나지 않습니다.
+     */
+    val listingStats: StateFlow<TradeStats> = unitsInSelectedAreaAndBuilding
+        .map { units -> TradeStats.ofUnits(units.filter { !it.isRemoved }) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TradeStats())
+
+    val articleChangeSummary: StateFlow<Map<String, Int>> = unitsInSelectedAreaAndBuilding.map { filtered ->
         mapOf(
             "ACTIVE" to filtered.count { !it.isRemoved },
             "RELISTED_ANY" to filtered.count { it.isRelisted },
@@ -260,9 +285,7 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
 
     // 실거래가: 평형 ID 불일치 방지(areaName & exclusiveArea 병행 대조) + 동 필터 + 전용 거래유형 필터
     val realTransactions: StateFlow<List<RealTransactionEntity>> = combine(
-        _selectedComplexNo.flatMapLatest { no ->
-            if (no.isBlank()) flowOf(emptyList()) else repository.observeRealTransactions(no)
-        },
+        allRealTransactions,
         _selectedAreaNo,
         _selectedBuilding,
         _selectedRealTradeType,
@@ -292,9 +315,7 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
 
     // 공시가격: 평형 ID 불일치 방지 + 동별 매칭(101동 등) + 연도별 필터
     val officialPrices: StateFlow<List<OfficialPriceEntity>> = combine(
-        _selectedComplexNo.flatMapLatest { no ->
-            if (no.isBlank()) flowOf(emptyList()) else repository.observeOfficialPrices(no)
-        },
+        allOfficialPrices,
         _selectedAreaNo,
         _selectedBuilding,
         _selectedOfficialYear,
@@ -313,10 +334,11 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
                 ))
             }
 
+            // 동 이름은 일치로 비교합니다(포함 비교는 "1동"이 "11동"·"101동"과도 맞아 버림).
+            // "단지 전체"처럼 특정 동이 아닌 행은 어느 동을 골라도 함께 보여줍니다.
             val matchBuilding = building == "ALL" ||
-                op.dongName.contains(normalizeDong(building)) ||
-                op.dongName.contains("전체") ||
-                op.dongName.contains("평균")
+                normalizeDong(op.dongName) == normalizeDong(building) ||
+                isComplexWideLabel(op.dongName)
 
             val matchYear = selectedYear == 0 || op.baseYear == selectedYear
 
@@ -344,6 +366,8 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
             _selectedSortOrder.value = ArticleSortOrder.RECOMMENDED
             _selectedRealTradeType.value = "ALL"
             _selectedOfficialYear.value = 0
+            // 이전 단지에서 띄운 상태 문구가 다른 단지 화면에 남지 않게 합니다.
+            _statusToast.value = null
         }
     }
 
@@ -460,4 +484,8 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     private fun normalizeDong(dong: String): String {
         return dong.trim().removeSuffix("동").trim()
     }
+
+    /** 공시가격의 "단지 전체"·"단지 평균"처럼 특정 동이 아닌 행의 이름인지 */
+    private fun isComplexWideLabel(dongName: String): Boolean =
+        dongName.contains("전체") || dongName.contains("평균")
 }

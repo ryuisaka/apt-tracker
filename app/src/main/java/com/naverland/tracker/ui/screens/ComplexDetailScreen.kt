@@ -97,9 +97,14 @@ import com.naverland.tracker.ui.viewmodel.ArticleSortOrder
 import com.naverland.tracker.ui.viewmodel.ComplexDetailViewModel
 import com.naverland.tracker.util.NaverLandUrlParser
 import com.naverland.tracker.util.PriceParser
+import com.naverland.tracker.util.TradeStats
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/** 화면 위쪽 상태 문구를 보여주는 시간 */
+private const val STATUS_TOAST_VISIBLE_MILLIS = 6_000L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -133,8 +138,18 @@ fun ComplexDetailScreen(
     val availableDates by viewModel.availableDates.collectAsState()
     val selectedDate by viewModel.selectedDate.collectAsState()
     val snapshotForSelectedDate by viewModel.snapshotForSelectedDate.collectAsState()
+    val listingStats by viewModel.listingStats.collectAsState()
+    val officialPriceYears by viewModel.officialPriceYears.collectAsState()
     val selectedUnit by viewModel.selectedUnit.collectAsState()
     val unitHistory by viewModel.unitHistory.collectAsState()
+
+    // 상태 문구("방금 동기화했습니다" 등)는 잠시 보여준 뒤 지웁니다.
+    LaunchedEffect(statusToast) {
+        if (statusToast != null) {
+            delay(STATUS_TOAST_VISIBLE_MILLIS)
+            viewModel.clearStatusToast()
+        }
+    }
 
     // CSV 내보내기: 저장 위치는 시스템 파일 선택 창에서 사용자가 고릅니다(별도 저장소 권한 불필요).
     var showExportMenu by remember { mutableStateOf(false) }
@@ -287,7 +302,9 @@ fun ComplexDetailScreen(
 
             when (selectedTabIndex) {
                 0 -> CurrentListingsTab(
-                    latestSnapshot = snapshotForSelectedDate,
+                    hasSnapshot = snapshotForSelectedDate != null,
+                    stats = listingStats,
+                    areaLabel = pyeongList.find { it.areaNo == selectedAreaNo }?.areaName ?: "전체",
                     availableDates = availableDates,
                     selectedDate = selectedDate,
                     onSelectDate = { viewModel.selectDate(it) },
@@ -322,6 +339,7 @@ fun ComplexDetailScreen(
 
                 3 -> OfficialPricesTab(
                     officialPrices = officialPrices,
+                    availableYears = officialPriceYears,
                     selectedYear = selectedOfficialYear,
                     selectedBuilding = selectedBuilding,
                     onSelectYear = { viewModel.selectOfficialYear(it) },
@@ -692,9 +710,16 @@ private fun ComplexHeaderAndAreaBuildingSelector(
     }
 }
 
+/**
+ * @param hasSnapshot 선택한 날짜에 수집 기록이 있는지 (없으면 현황 카드를 숨김)
+ * @param stats 선택한 평형·동의 거래유형별 현황. 아래 목록과 같은 세대 목록에서 계산한 값입니다.
+ * @param areaLabel 선택한 평형 이름("전체" 또는 "84A㎡")
+ */
 @Composable
 private fun CurrentListingsTab(
-    latestSnapshot: DailySnapshotEntity?,
+    hasSnapshot: Boolean,
+    stats: TradeStats,
+    areaLabel: String,
     availableDates: List<String>,
     selectedDate: String?,
     onSelectDate: (String?) -> Unit,
@@ -741,7 +766,7 @@ private fun CurrentListingsTab(
             }
         }
 
-        if (latestSnapshot != null) {
+        if (hasSnapshot) {
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -755,13 +780,13 @@ private fun CurrentListingsTab(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${latestSnapshot.areaName} 매물 현황 (${if (selectedBuilding != "ALL") selectedBuilding else "전체 동"})",
+                                text = "$areaLabel 매물 현황 (${if (selectedBuilding != "ALL") selectedBuilding else "전체 동"})",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (latestSnapshot.totalAdCount > latestSnapshot.dealCount + latestSnapshot.leaseCount + latestSnapshot.rentCount) {
-                                    "목록 ${units.size}건 · 광고 ${latestSnapshot.totalAdCount}개"
+                                text = if (stats.adCount > stats.unitCount) {
+                                    "목록 ${units.size}건 · 광고 ${stats.adCount}개"
                                 } else {
                                     "목록 ${units.size}건"
                                 },
@@ -778,27 +803,30 @@ private fun CurrentListingsTab(
                             SnapshotStatColumn(
                                 modifier = Modifier.weight(1f),
                                 title = "매매",
-                                count = latestSnapshot.dealCount,
-                                minPrice = PriceParser.formatManwon(latestSnapshot.dealMinPriceManwon),
-                                maxPrice = PriceParser.formatManwon(latestSnapshot.dealMaxPriceManwon),
+                                count = stats.dealCount,
+                                firstLine = "최저: ${PriceParser.formatManwon(stats.dealMinPriceManwon)}",
+                                secondLine = "최고: ${PriceParser.formatManwon(stats.dealMaxPriceManwon)}",
                                 color = DealBlue
                             )
                             SnapshotStatColumn(
                                 modifier = Modifier.weight(1f),
                                 title = "전세",
-                                count = latestSnapshot.leaseCount,
-                                minPrice = PriceParser.formatManwon(latestSnapshot.leaseMinPriceManwon),
-                                maxPrice = PriceParser.formatManwon(latestSnapshot.leaseMaxPriceManwon),
+                                count = stats.leaseCount,
+                                firstLine = "최저: ${PriceParser.formatManwon(stats.leaseMinPriceManwon)}",
+                                secondLine = "최고: ${PriceParser.formatManwon(stats.leaseMaxPriceManwon)}",
                                 color = LeaseTeal
                             )
+                            // 보증금 최저와 월세 최저는 서로 다른 매물의 값일 수 있어 한 쌍으로 묶지 않고 따로 표시
                             SnapshotStatColumn(
                                 modifier = Modifier.weight(1f),
                                 title = "월세",
-                                count = latestSnapshot.rentCount,
-                                minPrice = if (latestSnapshot.rentMinDepositManwon > 0) {
-                                    "${PriceParser.formatManwon(latestSnapshot.rentMinDepositManwon)}/${latestSnapshot.rentMinMonthlyManwon}만"
-                                } else "-",
-                                maxPrice = "보증금/월세",
+                                count = stats.rentCount,
+                                firstLine = if (stats.rentMinDepositManwon > 0L) {
+                                    "보증금 ${PriceParser.formatManwon(stats.rentMinDepositManwon)}~"
+                                } else "보증금 -",
+                                secondLine = if (stats.rentMinMonthlyManwon > 0L) {
+                                    "월세 ${PriceParser.formatManwon(stats.rentMinMonthlyManwon)}~"
+                                } else "월세 -",
                                 color = RentOrange
                             )
                         }
@@ -964,8 +992,8 @@ private fun SnapshotStatColumn(
     modifier: Modifier = Modifier,
     title: String,
     count: Int,
-    minPrice: String,
-    maxPrice: String,
+    firstLine: String,
+    secondLine: String,
     color: Color
 ) {
     Surface(
@@ -983,8 +1011,8 @@ private fun SnapshotStatColumn(
                 Text(text = "${count}건", style = MaterialTheme.typography.titleMedium, color = color, fontWeight = FontWeight.ExtraBold)
             }
             Spacer(modifier = Modifier.height(6.dp))
-            Text(text = "최저: $minPrice", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(text = "최고: $maxPrice", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text = firstLine, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text = secondLine, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1354,6 +1382,9 @@ private fun RealTransactionsTab(
     val maxDealPrice = deals.maxOfOrNull { it.dealPriceManwon } ?: 0L
     val latestDealPrice = deals.firstOrNull()?.dealPriceManwon ?: 0L
     val latestDate = transactions.firstOrNull()?.formattedDate ?: "-"
+    // 실거래 기록에 동 정보가 없으면 동을 골라도 걸러지지 않으므로, 제목에 그 동의 요약인 것처럼 쓰지 않습니다.
+    val buildingSelected = selectedBuilding != "ALL"
+    val buildingApplied = buildingSelected && transactions.any { it.buildingName.isNotBlank() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1374,7 +1405,7 @@ private fun RealTransactionsTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "국토교통부 실거래가 요약 (${if (selectedBuilding != "ALL") selectedBuilding else "단지 전체"})",
+                            text = "국토교통부 실거래가 요약 (${if (buildingApplied) selectedBuilding else "단지 전체"})",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -1383,6 +1414,14 @@ private fun RealTransactionsTab(
                             style = MaterialTheme.typography.labelSmall,
                             color = DealBlue,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (buildingSelected && !buildingApplied && transactions.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "실거래 기록에는 동 정보가 없어 단지 전체 거래를 보여줍니다.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
@@ -1563,7 +1602,12 @@ private fun RealTransactionsTab(
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "계약일: ${tx.formattedDate} (${tx.tradeTypeDetail})",
+                                // 거래 방식(중개거래·직거래 등)은 값이 있을 때만 덧붙입니다.
+                                text = if (tx.tradeTypeDetail.isNotBlank()) {
+                                    "계약일: ${tx.formattedDate} (${tx.tradeTypeDetail})"
+                                } else {
+                                    "계약일: ${tx.formattedDate}"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1585,6 +1629,7 @@ private fun RealTransactionsTab(
 @Composable
 private fun OfficialPricesTab(
     officialPrices: List<OfficialPriceEntity>,
+    availableYears: List<Int>,
     selectedYear: Int,
     selectedBuilding: String,
     onSelectYear: (Int) -> Unit,
@@ -1672,7 +1717,8 @@ private fun OfficialPricesTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(0 to "전체 연도", 2026 to "2026년", 2025 to "2025년", 2024 to "2024년").forEach { (yr, label) ->
+                // 연도 칩은 실제로 수집된 기준연도로 만듭니다.
+                (listOf(0 to "전체 연도") + availableYears.map { it to "${it}년" }).forEach { (yr, label) ->
                     FilterChip(
                         selected = selectedYear == yr,
                         onClick = { onSelectYear(yr) },
