@@ -13,6 +13,7 @@ import com.naverland.tracker.data.local.entity.RealTransactionEntity
 import com.naverland.tracker.data.remote.NaverLandResponseParser
 import com.naverland.tracker.data.remote.ReferenceReport
 import android.net.Uri
+import com.naverland.tracker.util.DetailFilterMatcher
 import com.naverland.tracker.util.ListingUnit
 import com.naverland.tracker.util.TradeStats
 import com.naverland.tracker.util.UnitHistoryPoint
@@ -31,7 +32,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 enum class ArticleSortOrder(val label: String) {
     RECOMMENDED("변동·추천순"),
@@ -59,13 +59,13 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     private val _selectedUnit = MutableStateFlow<ListingUnit?>(null)
     val selectedUnit: StateFlow<ListingUnit?> = _selectedUnit.asStateFlow()
 
-    // 평형(면적) 필터: "ALL" 또는 pyeong areaNo (예: "1", "4")
-    private val _selectedAreaNo = MutableStateFlow("ALL")
-    val selectedAreaNo: StateFlow<String> = _selectedAreaNo.asStateFlow()
+    // 평형(면적) 다중 선택 필터: 비어 있으면 전체 평형, 값이 있으면 선택한 pyeong areaNo 집합
+    private val _selectedAreaNos = MutableStateFlow<Set<String>>(emptySet())
+    val selectedAreaNos: StateFlow<Set<String>> = _selectedAreaNos.asStateFlow()
 
-    // 동(Building) 필터: "ALL" 또는 "101동", "108동" 등
-    private val _selectedBuilding = MutableStateFlow("ALL")
-    val selectedBuilding: StateFlow<String> = _selectedBuilding.asStateFlow()
+    // 동(Building) 다중 선택 필터: 비어 있으면 전체 동, 값이 있으면 선택한 동 이름 집합
+    private val _selectedBuildings = MutableStateFlow<Set<String>>(emptySet())
+    val selectedBuildings: StateFlow<Set<String>> = _selectedBuildings.asStateFlow()
 
     // 매물 거래유형 필터: "ALL", "A1"(매매), "B1"(전세), "B2"(월세)
     private val _selectedTradeType = MutableStateFlow("ALL")
@@ -107,12 +107,18 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
 
     val dailySnapshots: StateFlow<List<DailySnapshotEntity>> = combine(
         _selectedComplexNo,
-        _selectedAreaNo
-    ) { complexNo, areaNo ->
-        complexNo to areaNo
-    }.flatMapLatest { (complexNo, areaNo) ->
-        if (complexNo.isBlank()) flowOf(emptyList())
-        else repository.observeDailySnapshots(complexNo, areaNo)
+        _selectedAreaNos
+    ) { complexNo, areaNos ->
+        complexNo to areaNos
+    }.flatMapLatest { (complexNo, areaNos) ->
+        when {
+            complexNo.isBlank() -> flowOf(emptyList())
+            areaNos.isEmpty() -> repository.observeDailySnapshots(complexNo, "ALL")
+            areaNos.size == 1 -> repository.observeDailySnapshots(complexNo, areaNos.first())
+            else -> repository.observeAllAreaSnapshots(complexNo).map { allSnapshots ->
+                DetailFilterMatcher.aggregateDailySnapshots(allSnapshots, areaNos)
+            }
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // 기록이 있는 날짜 목록 (최신순)
@@ -181,8 +187,8 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     ) { articles, officialPrices, transactions ->
         (articles.map { it.buildingName } + officialPrices.map { it.dongName } + transactions.map { it.buildingName })
             .map { it.trim() }
-            .filter { it.isNotBlank() && !isComplexWideLabel(it) }
-            .distinctBy { normalizeDong(it) }
+            .filter { it.isNotBlank() && !DetailFilterMatcher.isComplexWideLabel(it) }
+            .distinctBy { DetailFilterMatcher.normalizeDong(it) }
             .sortedWith(
                 compareBy<String> { NaverLandResponseParser.extractPrimaryNumber(it) }
                     .thenBy { NaverLandResponseParser.extractSecondaryNumber(it) }
@@ -191,21 +197,21 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private data class ArticleFilterCriteria(
-        val areaNo: String,
-        val building: String,
+        val areaNos: Set<String>,
+        val buildings: Set<String>,
         val tradeType: String,
         val changeFilter: String,
         val sortOrder: ArticleSortOrder
     )
 
     private val filterCriteria = combine(
-        _selectedAreaNo,
-        _selectedBuilding,
+        _selectedAreaNos,
+        _selectedBuildings,
         _selectedTradeType,
         _selectedChangeFilter,
         _selectedSortOrder
-    ) { areaNo, building, tradeType, changeFilter, sortOrder ->
-        ArticleFilterCriteria(areaNo, building, tradeType, changeFilter, sortOrder)
+    ) { areaNos, buildings, tradeType, changeFilter, sortOrder ->
+        ArticleFilterCriteria(areaNos, buildings, tradeType, changeFilter, sortOrder)
     }
 
     // 광고를 세대 단위로 묶은 목록 (같은 세대를 여러 중개사가 올린 광고는 카드 1장)
@@ -216,12 +222,19 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     // 평형 필터 + 동별 필터 + 거래유형 필터 + 변동 필터 + 가격 정렬 적용 매물(세대) 목록
     val filteredUnits: StateFlow<List<ListingUnit>> = combine(
         allUnits,
-        filterCriteria
-    ) { units, criteria ->
+        filterCriteria,
+        pyeongList
+    ) { units, criteria, pyeongs ->
         val filtered = units.filter { unit ->
             val article = unit.representative
-            val matchArea = criteria.areaNo == "ALL" || article.areaNo == criteria.areaNo
-            val matchBuilding = criteria.building == "ALL" || normalizeDong(article.buildingName) == normalizeDong(criteria.building)
+            val matchArea = DetailFilterMatcher.matchesArea(
+                selectedAreaNos = criteria.areaNos,
+                pyeongs = pyeongs,
+                itemAreaNo = article.areaNo,
+                itemAreaName = article.areaName,
+                itemExclusiveArea = article.exclusiveArea
+            )
+            val matchBuilding = DetailFilterMatcher.matchesListingBuilding(criteria.buildings, article.buildingName)
             val matchTrade = criteria.tradeType == "ALL" || article.tradeTypeCode == criteria.tradeType
             val matchChange = when (criteria.changeFilter) {
                 "ALL" -> !unit.isRemoved
@@ -253,12 +266,19 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     // 선택한 평형·동에 해당하는 세대 (거래유형·변동 조건은 걸지 않음)
     private val unitsInSelectedAreaAndBuilding: StateFlow<List<ListingUnit>> = combine(
         allUnits,
-        _selectedAreaNo,
-        _selectedBuilding
-    ) { units, areaNo, building ->
-        units.filter {
-            (areaNo == "ALL" || it.representative.areaNo == areaNo) &&
-                (building == "ALL" || normalizeDong(it.representative.buildingName) == normalizeDong(building))
+        _selectedAreaNos,
+        _selectedBuildings,
+        pyeongList
+    ) { units, areaNos, buildings, pyeongs ->
+        units.filter { unit ->
+            val article = unit.representative
+            DetailFilterMatcher.matchesArea(
+                selectedAreaNos = areaNos,
+                pyeongs = pyeongs,
+                itemAreaNo = article.areaNo,
+                itemAreaName = article.areaName,
+                itemExclusiveArea = article.exclusiveArea
+            ) && DetailFilterMatcher.matchesListingBuilding(buildings, article.buildingName)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -282,63 +302,46 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    // 실거래가: 평형 ID 불일치 방지(areaName & exclusiveArea 병행 대조) + 동 필터 + 전용 거래유형 필터
+    // 실거래가: 타입별 정확 매칭(동일 전용면적대 타 타입 혼입 방지) + 동 다중 필터 + 전용 거래유형 필터
     val realTransactions: StateFlow<List<RealTransactionEntity>> = combine(
         allRealTransactions,
-        _selectedAreaNo,
-        _selectedBuilding,
+        _selectedAreaNos,
+        _selectedBuildings,
         _selectedRealTradeType,
         pyeongList
-    ) { list, areaNo, building, realTradeType, pyeongs ->
-        val selectedPyeong = pyeongs.find { it.areaNo == areaNo }
-
+    ) { list, areaNos, buildings, realTradeType, pyeongs ->
         list.filter { tx ->
-            val matchArea = if (areaNo == "ALL") {
-                true
-            } else {
-                tx.areaNo == areaNo || (selectedPyeong != null && (
-                    tx.areaName == selectedPyeong.areaName ||
-                        tx.areaName.removeSuffix("㎡") == selectedPyeong.areaName.removeSuffix("㎡") ||
-                        abs(tx.exclusiveArea - selectedPyeong.exclusiveAreaDouble) < 1.0
-                ))
-            }
-
-            val matchBuilding = building == "ALL" || tx.buildingName.isBlank() ||
-                normalizeDong(tx.buildingName) == normalizeDong(building)
-
+            val matchArea = DetailFilterMatcher.matchesArea(
+                selectedAreaNos = areaNos,
+                pyeongs = pyeongs,
+                itemAreaNo = tx.areaNo,
+                itemAreaName = tx.areaName,
+                itemExclusiveArea = tx.exclusiveArea
+            )
+            val matchBuilding = DetailFilterMatcher.matchesTransactionBuilding(buildings, tx.buildingName)
             val matchTrade = realTradeType == "ALL" || tx.tradeTypeCode == realTradeType
 
             matchArea && matchBuilding && matchTrade
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // 공시가격: 평형 ID 불일치 방지 + 동별 매칭(101동 등) + 연도별 필터
+    // 공시가격: 타입별 정확 매칭 + 동 다중 매칭(101동 등) + 연도별 필터
     val officialPrices: StateFlow<List<OfficialPriceEntity>> = combine(
         allOfficialPrices,
-        _selectedAreaNo,
-        _selectedBuilding,
+        _selectedAreaNos,
+        _selectedBuildings,
         _selectedOfficialYear,
         pyeongList
-    ) { list, areaNo, building, selectedYear, pyeongs ->
-        val selectedPyeong = pyeongs.find { it.areaNo == areaNo }
-
+    ) { list, areaNos, buildings, selectedYear, pyeongs ->
         list.filter { op ->
-            val matchArea = if (areaNo == "ALL") {
-                true
-            } else {
-                op.areaNo == areaNo || (selectedPyeong != null && (
-                    op.areaName.contains(selectedPyeong.areaName.removeSuffix("㎡")) ||
-                        selectedPyeong.areaName.contains(op.areaName.removeSuffix("㎡")) ||
-                        abs(op.exclusiveArea - selectedPyeong.exclusiveAreaDouble) < 1.0
-                ))
-            }
-
-            // 동 이름은 일치로 비교합니다(포함 비교는 "1동"이 "11동"·"101동"과도 맞아 버림).
-            // "단지 전체"처럼 특정 동이 아닌 행은 어느 동을 골라도 함께 보여줍니다.
-            val matchBuilding = building == "ALL" ||
-                normalizeDong(op.dongName) == normalizeDong(building) ||
-                isComplexWideLabel(op.dongName)
-
+            val matchArea = DetailFilterMatcher.matchesArea(
+                selectedAreaNos = areaNos,
+                pyeongs = pyeongs,
+                itemAreaNo = op.areaNo,
+                itemAreaName = op.areaName,
+                itemExclusiveArea = op.exclusiveArea
+            )
+            val matchBuilding = DetailFilterMatcher.matchesOfficialPriceBuilding(buildings, op.dongName)
             val matchYear = selectedYear == 0 || op.baseYear == selectedYear
 
             matchArea && matchBuilding && matchYear
@@ -358,8 +361,8 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
             _selectedComplexNo.value = complexNo
             _selectedDate.value = null
             _selectedUnit.value = null
-            _selectedAreaNo.value = "ALL"
-            _selectedBuilding.value = "ALL"
+            _selectedAreaNos.value = emptySet()
+            _selectedBuildings.value = emptySet()
             _selectedTradeType.value = "ALL"
             _selectedChangeFilter.value = "ALL"
             _selectedSortOrder.value = ArticleSortOrder.RECOMMENDED
@@ -416,12 +419,12 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun selectAreaNo(areaNo: String) {
-        _selectedAreaNo.value = areaNo
+    fun toggleAreaNo(areaNo: String) {
+        _selectedAreaNos.value = DetailFilterMatcher.toggleAreaSelection(_selectedAreaNos.value, areaNo)
     }
 
-    fun selectBuilding(building: String) {
-        _selectedBuilding.value = building
+    fun toggleBuilding(building: String) {
+        _selectedBuildings.value = DetailFilterMatcher.toggleBuildingSelection(_selectedBuildings.value, building)
     }
 
     fun selectTradeType(tradeType: String) {
@@ -445,8 +448,8 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun resetFilters() {
-        _selectedAreaNo.value = "ALL"
-        _selectedBuilding.value = "ALL"
+        _selectedAreaNos.value = emptySet()
+        _selectedBuildings.value = emptySet()
         _selectedTradeType.value = "ALL"
         _selectedRealTradeType.value = "ALL"
         _selectedOfficialYear.value = 0
@@ -481,12 +484,4 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
             }
         }
     }
-
-    private fun normalizeDong(dong: String): String {
-        return dong.trim().removeSuffix("동").trim()
-    }
-
-    /** 공시가격의 "단지 전체"·"단지 평균"처럼 특정 동이 아닌 행의 이름인지 */
-    private fun isComplexWideLabel(dongName: String): Boolean =
-        dongName.contains("전체") || dongName.contains("평균")
 }

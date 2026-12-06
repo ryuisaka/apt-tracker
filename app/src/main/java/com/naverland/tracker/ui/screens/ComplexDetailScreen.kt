@@ -96,6 +96,7 @@ import com.naverland.tracker.ui.theme.VagueFloorPurple
 import com.naverland.tracker.ui.theme.RentOrange
 import com.naverland.tracker.ui.viewmodel.ArticleSortOrder
 import com.naverland.tracker.ui.viewmodel.ComplexDetailViewModel
+import com.naverland.tracker.util.DetailFilterMatcher
 import com.naverland.tracker.util.NaverLandUrlParser
 import com.naverland.tracker.util.PriceParser
 import com.naverland.tracker.util.TradeStats
@@ -122,8 +123,8 @@ fun ComplexDetailScreen(
     val complex by viewModel.complex.collectAsState()
     val pyeongList by viewModel.pyeongList.collectAsState()
     val buildingList by viewModel.buildingList.collectAsState()
-    val selectedAreaNo by viewModel.selectedAreaNo.collectAsState()
-    val selectedBuilding by viewModel.selectedBuilding.collectAsState()
+    val selectedAreaNos by viewModel.selectedAreaNos.collectAsState()
+    val selectedBuildings by viewModel.selectedBuildings.collectAsState()
     val selectedTradeType by viewModel.selectedTradeType.collectAsState()
     val selectedChangeFilter by viewModel.selectedChangeFilter.collectAsState()
     val selectedSortOrder by viewModel.selectedSortOrder.collectAsState()
@@ -269,16 +270,19 @@ fun ComplexDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // 단지 개요 및 평형별/동별 2중 필터 바
+            val areaLabel = DetailFilterMatcher.formatAreaLabel(selectedAreaNos, pyeongList, emptyLabel = "전체")
+            val buildingLabel = DetailFilterMatcher.formatBuildingLabel(selectedBuildings, buildingList, emptyLabel = "전체 동")
+
+            // 단지 개요 및 평형별/동별 다중 선택 필터 바
             ComplexHeaderAndAreaBuildingSelector(
                 complex = complex,
                 pyeongList = pyeongList,
                 buildingList = buildingList,
-                selectedAreaNo = selectedAreaNo,
-                selectedBuilding = selectedBuilding,
+                selectedAreaNos = selectedAreaNos,
+                selectedBuildings = selectedBuildings,
                 statusToast = statusToast,
-                onSelectAreaNo = { viewModel.selectAreaNo(it) },
-                onSelectBuilding = { viewModel.selectBuilding(it) }
+                onToggleAreaNo = { viewModel.toggleAreaNo(it) },
+                onToggleBuilding = { viewModel.toggleBuilding(it) }
             )
 
             // 4개 탭 (매물 현황 / 일별 추이 / 실거래가 / 공시가격)
@@ -305,7 +309,8 @@ fun ComplexDetailScreen(
                 0 -> CurrentListingsTab(
                     hasSnapshot = snapshotForSelectedDate != null,
                     stats = listingStats,
-                    areaLabel = pyeongList.find { it.areaNo == selectedAreaNo }?.areaName ?: "전체",
+                    areaLabel = areaLabel,
+                    buildingLabel = buildingLabel,
                     availableDates = availableDates,
                     selectedDate = selectedDate,
                     onSelectDate = { viewModel.selectDate(it) },
@@ -315,7 +320,6 @@ fun ComplexDetailScreen(
                     selectedTradeType = selectedTradeType,
                     selectedChangeFilter = selectedChangeFilter,
                     selectedSortOrder = selectedSortOrder,
-                    selectedBuilding = selectedBuilding,
                     onSelectTradeType = { viewModel.selectTradeType(it) },
                     onSelectChangeFilter = { viewModel.selectChangeFilter(it) },
                     onSelectSortOrder = { viewModel.selectSortOrder(it) },
@@ -329,8 +333,10 @@ fun ComplexDetailScreen(
                 2 -> RealTransactionsTab(
                     transactions = realTransactions,
                     selectedTradeType = selectedRealTradeType,
-                    selectedAreaNo = selectedAreaNo,
-                    selectedBuilding = selectedBuilding,
+                    hasSelectedAreas = selectedAreaNos.isNotEmpty(),
+                    areaLabel = areaLabel,
+                    hasSelectedBuildings = selectedBuildings.isNotEmpty(),
+                    buildingLabel = buildingLabel,
                     onSelectTradeType = { viewModel.selectRealTradeType(it) },
                     onResetFilters = { viewModel.resetFilters() },
                     referenceReport = referenceReportLine(complex, "실거래가"),
@@ -342,7 +348,10 @@ fun ComplexDetailScreen(
                     officialPrices = officialPrices,
                     availableYears = officialPriceYears,
                     selectedYear = selectedOfficialYear,
-                    selectedBuilding = selectedBuilding,
+                    hasSelectedAreas = selectedAreaNos.isNotEmpty(),
+                    areaLabel = areaLabel,
+                    hasSelectedBuildings = selectedBuildings.isNotEmpty(),
+                    buildingLabel = buildingLabel,
                     onSelectYear = { viewModel.selectOfficialYear(it) },
                     onResetFilters = { viewModel.resetFilters() },
                     referenceReport = referenceReportLine(complex, "공시가격"),
@@ -551,11 +560,11 @@ private fun ComplexHeaderAndAreaBuildingSelector(
     complex: ComplexEntity?,
     pyeongList: List<ComplexPyeongInfo>,
     buildingList: List<String>,
-    selectedAreaNo: String,
-    selectedBuilding: String,
+    selectedAreaNos: Set<String>,
+    selectedBuildings: Set<String>,
     statusToast: String?,
-    onSelectAreaNo: (String) -> Unit,
-    onSelectBuilding: (String) -> Unit
+    onToggleAreaNo: (String) -> Unit,
+    onToggleBuilding: (String) -> Unit
 ) {
     val timeFormat = remember { SimpleDateFormat("MM.dd HH:mm", Locale.KOREA) }
     val syncedStr = if ((complex?.lastSyncedAt ?: 0L) > 0L) {
@@ -624,7 +633,7 @@ private fun ComplexHeaderAndAreaBuildingSelector(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // 1. 평형(면적) 선택 가로 스크롤 칩
+            // 1. 평형(면적) 다중 선택 가로 스크롤 칩
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -640,8 +649,8 @@ private fun ComplexHeaderAndAreaBuildingSelector(
                     modifier = Modifier.padding(end = 2.dp)
                 )
                 FilterChip(
-                    selected = selectedAreaNo == "ALL",
-                    onClick = { onSelectAreaNo("ALL") },
+                    selected = selectedAreaNos.isEmpty(),
+                    onClick = { onToggleAreaNo("ALL") },
                     label = { Text("전체 평형") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -649,13 +658,24 @@ private fun ComplexHeaderAndAreaBuildingSelector(
                     )
                 )
                 pyeongList.forEach { pyeong ->
+                    val isSelected = pyeong.areaNo in selectedAreaNos
                     FilterChip(
-                        selected = selectedAreaNo == pyeong.areaNo,
-                        onClick = { onSelectAreaNo(pyeong.areaNo) },
+                        selected = isSelected,
+                        onClick = { onToggleAreaNo(pyeong.areaNo) },
                         label = { Text("${pyeong.areaName} (${pyeong.pyeongText})") },
+                        leadingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        } else null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
                         )
                     )
                 }
@@ -663,7 +683,7 @@ private fun ComplexHeaderAndAreaBuildingSelector(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // 2. 동(Building) 선택 가로 스크롤 칩
+            // 2. 동(Building) 다중 선택 가로 스크롤 칩
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -679,8 +699,8 @@ private fun ComplexHeaderAndAreaBuildingSelector(
                     modifier = Modifier.padding(end = 4.dp)
                 )
                 FilterChip(
-                    selected = selectedBuilding == "ALL",
-                    onClick = { onSelectBuilding("ALL") },
+                    selected = selectedBuildings.isEmpty(),
+                    onClick = { onToggleBuilding("ALL") },
                     label = { Text("전체 동") },
                     leadingIcon = {
                         Icon(
@@ -696,13 +716,24 @@ private fun ComplexHeaderAndAreaBuildingSelector(
                     )
                 )
                 buildingList.forEach { dong ->
+                    val isSelected = DetailFilterMatcher.containsDong(selectedBuildings, dong)
                     FilterChip(
-                        selected = selectedBuilding == dong,
-                        onClick = { onSelectBuilding(dong) },
+                        selected = isSelected,
+                        onClick = { onToggleBuilding(dong) },
                         label = { Text(dong) },
+                        leadingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        } else null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
                         )
                     )
                 }
@@ -721,6 +752,7 @@ private fun CurrentListingsTab(
     hasSnapshot: Boolean,
     stats: TradeStats,
     areaLabel: String,
+    buildingLabel: String,
     availableDates: List<String>,
     selectedDate: String?,
     onSelectDate: (String?) -> Unit,
@@ -730,7 +762,6 @@ private fun CurrentListingsTab(
     selectedTradeType: String,
     selectedChangeFilter: String,
     selectedSortOrder: ArticleSortOrder,
-    selectedBuilding: String,
     onSelectTradeType: (String) -> Unit,
     onSelectChangeFilter: (String) -> Unit,
     onSelectSortOrder: (ArticleSortOrder) -> Unit,
@@ -781,9 +812,14 @@ private fun CurrentListingsTab(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "$areaLabel 매물 현황 (${if (selectedBuilding != "ALL") selectedBuilding else "전체 동"})",
+                                text = "$areaLabel 매물 현황 ($buildingLabel)",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
                             )
                             Text(
                                 text = if (stats.adCount > stats.unitCount) {
@@ -1400,8 +1436,10 @@ private fun DailyTrendsTab(snapshots: List<DailySnapshotEntity>) {
 private fun RealTransactionsTab(
     transactions: List<RealTransactionEntity>,
     selectedTradeType: String,
-    selectedAreaNo: String,
-    selectedBuilding: String,
+    hasSelectedAreas: Boolean,
+    areaLabel: String,
+    hasSelectedBuildings: Boolean,
+    buildingLabel: String,
     onSelectTradeType: (String) -> Unit,
     onResetFilters: () -> Unit,
     referenceReport: String,
@@ -1413,8 +1451,13 @@ private fun RealTransactionsTab(
     val latestDealPrice = deals.firstOrNull()?.dealPriceManwon ?: 0L
     val latestDate = transactions.firstOrNull()?.formattedDate ?: "-"
     // 실거래 기록에 동 정보가 없으면 동을 골라도 걸러지지 않으므로, 제목에 그 동의 요약인 것처럼 쓰지 않습니다.
-    val buildingSelected = selectedBuilding != "ALL"
-    val buildingApplied = buildingSelected && transactions.any { it.buildingName.isNotBlank() }
+    val buildingApplied = hasSelectedBuildings && transactions.any { it.buildingName.isNotBlank() }
+    val scopeLabel = when {
+        hasSelectedAreas && buildingApplied -> "$areaLabel · $buildingLabel"
+        hasSelectedAreas -> areaLabel
+        buildingApplied -> buildingLabel
+        else -> "단지 전체"
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1435,9 +1478,14 @@ private fun RealTransactionsTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "국토교통부 실거래가 요약 (${if (buildingApplied) selectedBuilding else "단지 전체"})",
+                            text = "국토교통부 실거래가 요약 ($scopeLabel)",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
                         )
                         Text(
                             text = "총 ${transactions.size}건 등록",
@@ -1446,10 +1494,10 @@ private fun RealTransactionsTab(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    if (buildingSelected && !buildingApplied && transactions.isNotEmpty()) {
+                    if (hasSelectedBuildings && !buildingApplied && transactions.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "실거래 기록에는 동 정보가 없어 단지 전체 거래를 보여줍니다.",
+                            text = "실거래 기록에는 동 정보가 없어 동 구분 없이 거래를 보여줍니다.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1661,7 +1709,10 @@ private fun OfficialPricesTab(
     officialPrices: List<OfficialPriceEntity>,
     availableYears: List<Int>,
     selectedYear: Int,
-    selectedBuilding: String,
+    hasSelectedAreas: Boolean,
+    areaLabel: String,
+    hasSelectedBuildings: Boolean,
+    buildingLabel: String,
     onSelectYear: (Int) -> Unit,
     onResetFilters: () -> Unit,
     referenceReport: String,
@@ -1671,6 +1722,12 @@ private fun OfficialPricesTab(
     val avgPrice = if (officialPrices.isNotEmpty()) {
         (officialPrices.map { it.officialPriceManwon }.average()).toLong()
     } else 0L
+    val scopeLabel = when {
+        hasSelectedAreas && hasSelectedBuildings -> "$areaLabel · $buildingLabel"
+        hasSelectedAreas -> areaLabel
+        hasSelectedBuildings -> buildingLabel
+        else -> "단지 전체"
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1691,9 +1748,14 @@ private fun OfficialPricesTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "공동주택 공시가격 현황 (${if (selectedBuilding != "ALL") selectedBuilding else "단지 전체"})",
+                            text = "공동주택 공시가격 현황 ($scopeLabel)",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
                         )
                         Text(
                             text = "총 ${officialPrices.size}건",

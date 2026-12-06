@@ -229,4 +229,40 @@ class ReferenceParsingTest {
         assertEquals(75000L, item.officialPriceManwon)
         assertEquals("7억 5,000", item.formattedPrice)
     }
+
+    @Test
+    fun officialPrices_prefersPyeongNoAndPyeongNameOverTotalAreaWhenSubtypesShareArea() {
+        val multiTypeOverview = overview.copy(
+            pyeongList = listOf(
+                ComplexPyeongInfo("1", "81A㎡", 81.24, 59.88, "25평"),
+                ComplexPyeongInfo("2", "82B㎡", 82.10, 59.94, "25평"),
+                ComplexPyeongInfo("3", "81C㎡", 81.24, 59.88, "25평")
+            )
+        )
+        val landPriceJson = JSONObject(
+            """
+            {
+              "landPriceTotal": {
+                "stdrYear": 2026,
+                "landPriceFloors": [
+                  {
+                    "floor": 5,
+                    "landPrices": [
+                      {"hoNm": "501", "price": 620000000, "stdYear": 2026, "pyeongName": "81C", "totalArea": "81.24"},
+                      {"hoNm": "502", "price": 630000000, "stdYear": 2026, "pyeongNo": "2", "totalArea": "59.94"}
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+
+        val prices = NaverLandResponseParser.parseOfficialPrices(landPriceJson, "101동", multiTypeOverview)
+        assertEquals(2, prices.size)
+        assertEquals("3", prices[0].areaNo)
+        assertEquals("81C㎡", prices[0].areaName)
+        assertEquals("2", prices[1].areaNo)
+        assertEquals("82B㎡", prices[1].areaName)
+    }
 }

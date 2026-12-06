@@ -290,18 +290,21 @@ object NaverLandResponseParser {
                         0.0
                     }
 
-                    val totalAreaRaw = item.str("totalArea")
-                        .ifBlank { item.str("pyeongName") }
-                        .trim()
-                    val pyeong = matchPyeongForArea(totalAreaRaw, overview)
+                    val pyeongNoRaw = item.str("pyeongNo").ifBlank { item.str("areaNo") }.trim()
+                    val pyeongNameRaw = item.str("pyeongName").ifBlank { item.str("areaName") }.trim()
+                    val totalAreaRaw = item.str("totalArea").trim()
+                    val pyeong = (if (pyeongNoRaw.isNotBlank()) overview.pyeongList.find { it.areaNo == pyeongNoRaw } else null)
+                        ?: (if (pyeongNameRaw.isNotBlank()) matchPyeongForArea(pyeongNameRaw, overview) else null)
+                        ?: matchPyeongForArea(totalAreaRaw, overview)
+                    val fallbackAreaText = pyeongNameRaw.ifBlank { totalAreaRaw }
                     val areaLabel = pyeong?.areaName
-                        ?: if (totalAreaRaw.isNotBlank()) "${totalAreaRaw.removeSuffix("㎡")}㎡" else ""
+                        ?: if (fallbackAreaText.isNotBlank()) "${fallbackAreaText.removeSuffix("㎡")}㎡" else ""
                     val hoName = if (hoRaw.endsWith("호")) hoRaw else "${hoRaw}호"
 
                     rawItems.add(
                         RemoteOfficialPriceItem(
                             baseYear = baseYear,
-                            areaNo = pyeong?.areaNo ?: "",
+                            areaNo = pyeong?.areaNo ?: pyeongNoRaw,
                             areaName = areaLabel,
                             exclusiveArea = pyeong?.exclusiveAreaDouble
                                 ?: (totalAreaRaw.removeSuffix("㎡").toDoubleOrNull() ?: 0.0),
@@ -348,12 +351,14 @@ object NaverLandResponseParser {
             val baseYear = item.optInt("baseYear", 0)
             if (priceManwon <= 0L || baseYear <= 0) continue
 
-            val pyeongName = item.str("pyeongName", "")
-            val pyeong = matchPyeongForArea(pyeongName, overview)
+            val pyeongNoRaw = item.str("pyeongNo").ifBlank { item.str("areaNo") }.trim()
+            val pyeongName = item.str("pyeongName", "").trim()
+            val pyeong = (if (pyeongNoRaw.isNotBlank()) overview.pyeongList.find { it.areaNo == pyeongNoRaw } else null)
+                ?: matchPyeongForArea(pyeongName, overview)
             result.add(
                 RemoteOfficialPriceItem(
                     baseYear = baseYear,
-                    areaNo = pyeong?.areaNo ?: "",
+                    areaNo = pyeong?.areaNo ?: pyeongNoRaw,
                     areaName = pyeong?.areaName
                         ?: if (pyeongName.isNotBlank()) "${pyeongName.removeSuffix("㎡")}㎡" else "",
                     exclusiveArea = pyeong?.exclusiveAreaDouble ?: 0.0,
