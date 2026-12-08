@@ -46,7 +46,7 @@
             android:enabled="true"
             android:exported="false" />
 
-        <!-- Restore scheduled sync & daemon service after device reboot -->
+        <!-- 기기 재부팅·앱 업데이트·시각/시간대/정확 알람 권한 변경 시 자동 동기화 스케줄 복구 -->
         <receiver
             android:name=".sync.BootCompletedReceiver"
             android:enabled="true"

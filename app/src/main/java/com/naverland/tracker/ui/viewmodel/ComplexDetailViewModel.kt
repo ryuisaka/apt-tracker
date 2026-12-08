@@ -83,7 +83,7 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     private val _selectedRealTradeType = MutableStateFlow("ALL")
     val selectedRealTradeType: StateFlow<String> = _selectedRealTradeType.asStateFlow()
 
-    // 공시가격 탭 전용 연도 필터 (0: 전체, 2026, 2025, 2024)
+    // 공시가격 탭 전용 연도 필터 (0: 전체, 그 외 수집된 공시가격 기준연도)
     private val _selectedOfficialYear = MutableStateFlow(0)
     val selectedOfficialYear: StateFlow<Int> = _selectedOfficialYear.asStateFlow()
 

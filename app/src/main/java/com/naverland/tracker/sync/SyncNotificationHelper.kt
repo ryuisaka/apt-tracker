@@ -15,6 +15,7 @@ import com.naverland.tracker.data.repository.ComplexRepository
 
 object SyncNotificationHelper {
 
+    // 기존 설치 기기에서 알림 채널이 중복 생성되지 않도록 채널 ID 문자열은 유지합니다.
     const val CHANNEL_PROGRESS_ID = "naver_land_daemon_channel"
     const val CHANNEL_RESULT_ID = "naver_land_sync_result_channel"
 

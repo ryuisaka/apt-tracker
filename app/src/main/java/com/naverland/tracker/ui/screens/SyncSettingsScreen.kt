@@ -142,7 +142,7 @@ fun SyncSettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 1. 자동 동기화 및 데몬 서비스 스위치
+            // 1. 자동 동기화 설정 스위치
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -480,7 +480,7 @@ private fun BackupCard(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "관심 단지와 그동안 쌓인 기록 전체를 파일 하나로 저장합니다. " +
-                    "저장 위치로 Google Drive를 고르면 드라이브에 올라갑니다. 알림·동기화 설정은 담기지 않습니다.",
+                    "저장 위치로 Google Drive를 고르면 드라이브에 올라갑니다. 알림·동기화·단지 비교 설정은 담기지 않습니다.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

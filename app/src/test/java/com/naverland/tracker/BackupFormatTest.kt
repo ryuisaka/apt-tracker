@@ -69,7 +69,7 @@ class BackupFormatTest {
     @Test
     fun `백업 파일 이름에는 만든 시각이 들어간다`() {
         assertEquals(
-            "매물트래커_백업_20261127_0905.db.gz",
+            "아파트트래커_백업_20261127_0905.db.gz",
             BackupFormat.fileName(LocalDateTime.of(2026, 11, 27, 9, 5, 59))
         )
     }

@@ -57,7 +57,7 @@ object BackupFormat {
     private val SQLITE_MAGIC = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
     private val FILE_STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmm")
 
-    fun fileName(now: LocalDateTime): String = "매물트래커_백업_${now.format(FILE_STAMP)}.db.gz"
+    fun fileName(now: LocalDateTime): String = "아파트트래커_백업_${now.format(FILE_STAMP)}.db.gz"
 
     fun isGzip(head: ByteArray): Boolean =
         head.size >= 2 && head[0] == 0x1f.toByte() && head[1] == 0x8b.toByte()

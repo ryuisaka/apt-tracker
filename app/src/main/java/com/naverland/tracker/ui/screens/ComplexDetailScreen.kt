@@ -756,7 +756,8 @@ private fun ComplexHeaderAndAreaBuildingSelector(
 /**
  * @param hasSnapshot 선택한 날짜에 수집 기록이 있는지 (없으면 현황 카드를 숨김)
  * @param stats 선택한 평형·동의 거래유형별 현황. 아래 목록과 같은 세대 목록에서 계산한 값입니다.
- * @param areaLabel 선택한 평형 이름("전체" 또는 "84A㎡")
+ * @param areaLabel 선택한 평형 요약 라벨("전체", "84A㎡", "84A㎡, 84B㎡", "평형 N개 선택")
+ * @param buildingLabel 선택한 동 요약 라벨("전체 동", "101동", "101동, 102동", "동 N개 선택")
  */
 @Composable
 private fun CurrentListingsTab(

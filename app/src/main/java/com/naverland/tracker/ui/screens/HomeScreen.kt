@@ -230,9 +230,9 @@ fun HomeScreen(
                 }
             }
 
-            // 백그라운드 자동 Sync 데몬/스케줄러 상태 카드
+            // 백그라운드 자동 동기화 상태 카드
             item {
-                DaemonStatusSummaryCard(
+                AutoSyncStatusSummaryCard(
                     settings = settings,
                     isSyncing = isSyncing,
                     onSyncAllClick = { viewModel.syncAllComplexesNow() },
@@ -340,7 +340,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun DaemonStatusSummaryCard(
+private fun AutoSyncStatusSummaryCard(
     settings: SyncSettingsState,
     isSyncing: Boolean,
     onSyncAllClick: () -> Unit,
