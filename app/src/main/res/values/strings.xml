@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">네이버 부동산 매물 트래커</string>
+    <string name="app_name">아파트 트래커</string>
     <string name="sync_channel_name">매물 동기화 진행</string>
     <string name="sync_channel_desc">매물 현황을 수집하는 동안 표시됩니다.</string>
     <string name="sync_result_channel_name">매물 동기화 결과</string>

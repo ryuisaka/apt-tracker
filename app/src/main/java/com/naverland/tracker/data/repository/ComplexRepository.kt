@@ -17,6 +17,7 @@ import com.naverland.tracker.data.local.entity.SyncLogEntity
 import com.naverland.tracker.data.remote.FetchFailureReason
 import com.naverland.tracker.data.remote.NaverFetchException
 import com.naverland.tracker.data.remote.NaverLandRemoteDataSource
+import com.naverland.tracker.data.remote.dto.RemoteComplexOverview
 import com.naverland.tracker.data.remote.dto.SearchComplexItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +92,68 @@ class ComplexRepository(
     /** @throws NaverFetchException 검색 요청 실패 시 */
     suspend fun searchComplexes(keyword: String): List<SearchComplexItem> {
         return remoteDataSource.searchComplexes(keyword)
+    }
+
+    /** 미등록 단지의 비교용 기본 정보(단지 개요 + 오늘자 세대 기준 호가 스냅샷) */
+    data class AdHocComplexSnapshot(
+        val overview: RemoteComplexOverview,
+        val todaySnapshots: List<DailySnapshotEntity>
+    )
+
+    /**
+     * 관심 단지에 등록하지 않고도 비교 화면에서 즉시 단지의 평형 목록과 현재 호가 범위를 볼 수 있도록 가져옵니다.
+     * DB에는 아무것도 기록하지 않습니다.
+     */
+    suspend fun fetchAdHocComplexSnapshot(complexNo: String): AdHocComplexSnapshot = withContext(Dispatchers.IO) {
+        val (overview, articles) = remoteDataSource.fetchOverviewAndArticles(complexNo)
+        val todayStr = LocalDate.now(SNAPSHOT_ZONE).toString()
+        val now = System.currentTimeMillis()
+        val built = SyncSnapshotBuilder.build(
+            complexNo = complexNo,
+            todayStr = todayStr,
+            pyeongList = overview.pyeongList,
+            remoteArticles = articles,
+            previousActiveArticles = emptyList(),
+            recentRemovedPool = emptyList(),
+            hasEarlierSnapshot = false,
+            syncedAt = now
+        )
+        AdHocComplexSnapshot(
+            overview = overview,
+            todaySnapshots = built.dailySnapshots
+        )
+    }
+
+    /**
+     * 비교 화면에서 지정한 평형([pyeongs])들의 최근 5년 매매·전세 실거래가를 즉시 조회해 엔티티 형식으로 변환합니다.
+     * DB에는 저장하지 않으며 메모리 비교용으로 반환합니다.
+     */
+    suspend fun fetchAdHocRealTransactions(
+        complexNo: String,
+        pyeongs: List<ComplexPyeongInfo>
+    ): List<RealTransactionEntity> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        remoteDataSource.fetchRealTransactionsForPyeongs(complexNo, pyeongs).map { tx ->
+            RealTransactionEntity(
+                complexNo = complexNo,
+                tradeTypeCode = tx.tradeTypeCode,
+                tradeTypeName = tx.tradeTypeName,
+                areaNo = tx.areaNo,
+                areaName = tx.areaName,
+                exclusiveArea = tx.exclusiveArea,
+                buildingName = tx.buildingName,
+                tradeYear = tx.tradeYear,
+                tradeMonth = tx.tradeMonth,
+                tradeDate = tx.tradeDate,
+                formattedDate = String.format("%04d.%02d.%02d", tx.tradeYear, tx.tradeMonth, tx.tradeDate),
+                dealPriceManwon = tx.dealPriceManwon,
+                monthlyRentManwon = tx.monthlyRentManwon,
+                formattedPrice = tx.formattedPrice,
+                floor = tx.floor,
+                tradeTypeDetail = tx.tradeTypeDetail,
+                syncedAt = now
+            )
+        }
     }
 
     /**

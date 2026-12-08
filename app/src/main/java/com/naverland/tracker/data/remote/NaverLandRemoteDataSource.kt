@@ -1,6 +1,7 @@
 package com.naverland.tracker.data.remote
 
 import com.naverland.tracker.data.local.SyncPreferences
+import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
 import com.naverland.tracker.data.remote.dto.ComplexRemoteBundle
 import com.naverland.tracker.data.remote.dto.RemoteArticleItem
 import com.naverland.tracker.data.remote.dto.RemoteComplexOverview
@@ -195,16 +196,51 @@ class NaverLandRemoteDataSource(
         return articles
     }
 
+    /**
+     * 미등록 단지를 비교 화면에서 즉시 조회할 때 쓰는 경량 수집 경로.
+     * 공시가격이나 전체 평형 실거래를 한꺼번에 받지 않고 단지 개요와 현재 매물만 먼저 가져옵니다.
+     */
+    suspend fun fetchOverviewAndArticles(
+        complexNo: String
+    ): Pair<RemoteComplexOverview, List<RemoteArticleItem>> = withContext(Dispatchers.IO) {
+        val referer = "$BASE_URL/complexes/$complexNo"
+        val overview = fetchOverview(complexNo, referer)
+        val articles = fetchAllArticles(complexNo, overview, referer)
+        overview to articles
+    }
+
+    /**
+     * 비교 화면에서 선택한 평형([pyeongs])에 대해서만 최근 5년 실거래가(기본 매매·전세)를 수집합니다.
+     */
+    suspend fun fetchRealTransactionsForPyeongs(
+        complexNo: String,
+        pyeongs: List<ComplexPyeongInfo>,
+        tradeTypes: List<Pair<String, String>> = listOf("A1" to "매매", "B1" to "전세")
+    ): List<RemoteRealTransactionItem> = withContext(Dispatchers.IO) {
+        if (pyeongs.isEmpty() || tradeTypes.isEmpty()) return@withContext emptyList()
+        val referer = "$BASE_URL/complexes/$complexNo"
+        fetchRealTransactionsInternal(complexNo, pyeongs, tradeTypes, referer).items
+    }
+
     private suspend fun fetchRealTransactions(
         complexNo: String,
         overview: RemoteComplexOverview,
         referer: String
     ): Fetched<RemoteRealTransactionItem> {
-        val result = LinkedHashSet<RemoteRealTransactionItem>()
         val tradeTypes = listOf("A1" to "매매", "B1" to "전세", "B2" to "월세")
+        return fetchRealTransactionsInternal(complexNo, overview.pyeongList, tradeTypes, referer)
+    }
+
+    private suspend fun fetchRealTransactionsInternal(
+        complexNo: String,
+        pyeongs: List<ComplexPyeongInfo>,
+        tradeTypes: List<Pair<String, String>>,
+        referer: String
+    ): Fetched<RemoteRealTransactionItem> {
+        val result = LinkedHashSet<RemoteRealTransactionItem>()
         var firstShape: String? = null
 
-        for (pyeong in overview.pyeongList) {
+        for (pyeong in pyeongs) {
             for ((tradeCode, tradeName) in tradeTypes) {
                 // 실거래 내역은 /prices/real 입니다. (/prices 는 시세 그래프용이라 실거래 목록이 없음)
                 // 한 번에 일부 행만 내려오므로 addedRowCount 로 이어서 받습니다.

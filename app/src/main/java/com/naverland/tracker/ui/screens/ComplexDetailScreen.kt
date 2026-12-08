@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.Check
@@ -113,7 +114,8 @@ private const val STATUS_TOAST_VISIBLE_MILLIS = 6_000L
 fun ComplexDetailScreen(
     complexNo: String,
     viewModel: ComplexDetailViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onCompareComplex: (complexNo: String, selectedAreaNos: Set<String>) -> Unit = { _, _ -> }
 ) {
     LaunchedEffect(complexNo) {
         viewModel.loadComplex(complexNo)
@@ -198,6 +200,15 @@ fun ComplexDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { onCompareComplex(complexNo, selectedAreaNos) }
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.CompareArrows,
+                            contentDescription = "다른 단지와 시세 비교",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(
                         onClick = { viewModel.refreshCurrentComplexNow() },
                         enabled = !isRefreshing

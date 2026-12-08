@@ -130,6 +130,11 @@ class SyncPreferences(context: Context) {
         get() = prefs.getLong(KEY_LAST_FULL_SYNC_AT, 0L)
         set(value) = prefs.edit().putLong(KEY_LAST_FULL_SYNC_AT, value).apply()
 
+    /** 단지 비교 화면에서 사용자가 구성해 둔 비교 슬롯 목록(JSON) */
+    var savedComparisonSlotsJson: String
+        get() = prefs.getString(KEY_COMPARISON_SLOTS_JSON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_COMPARISON_SLOTS_JSON, value).apply()
+
     companion object {
         // 백업 규칙(res/xml/backup_rules.xml, data_extraction_rules.xml)의 파일 이름과 같아야 합니다.
         private const val SESSION_PREFS_NAME = "naver_land_session"
@@ -150,5 +155,6 @@ class SyncPreferences(context: Context) {
         private const val KEY_COOKIE_HEADER = "cached_cookie_header"
         private const val KEY_DEFAULT_COMPLEX_HANDLED = "default_complex_handled_v2"
         private const val KEY_LAST_FULL_SYNC_AT = "last_full_sync_succeeded_at"
+        private const val KEY_COMPARISON_SLOTS_JSON = "comparison_slots_json_v1"
     }
 }
