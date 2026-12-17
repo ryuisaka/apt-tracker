@@ -10,18 +10,25 @@ import kotlin.math.abs
 
 /**
  * 국토교통부 실거래가 내역과 앱 DB에 누적된 매물 스냅샷(세대 단위 이력)을 교차 대조해
- * 어떤 매물(세대)이 실제 거래된 것인지 추론하는 엔진.
+ * 어떤 노출 종료 매물(세대)이 실제 거래된 것인지 추론하는 엔진.
  *
  * 판정 원리:
- * 1) 하드 조건 필터링
+ * 1) 노출 종료 매물 한정 (현재 노출 중인 활성 매물 배제)
+ *    - 실거래가에 등재되었다는 것은 이미 본계약서를 작성하고 실거래 신고까지 마쳤다는 뜻이며,
+ *      계약 체결 후에는 매물 광고를 내리는 것이 원칙이므로 현재까지 노출 중인 매물은 매칭 대상에서 제외
+ *    - 과거 일시 종료되었다가 최신 수집일 현재 다시 노출 중(동일 세대 ID 또는 동일 동·층·타입 정원 충족)인
+ *      재등록·복귀 세대 역시 미거래 매물로 배제
+ * 2) 하드 조건 필터링
  *    - 동일 거래유형(매매/전세/월세) 및 동일 세부 평형 타입(areaNo / areaName)
  *    - 층수 호환성: 구체 층수 매물(예: 15/29)은 실거래 층(15층)과 정확히 일치해야 하며,
  *      비노출 층수 매물(예: 중/29)은 총층수 대비 해당 저/중/고 비율 범위 안에 들어야 함
  *    - 공시가격 세대 구조 교차 검증: 동별 호수 공시가격이 수집된 단지에서는 해당 동·층에 해당 평형 세대가
  *      실제로 존재하는지 대조해 불가능한 동을 배제
- *    - 시점 타당성: 계약일 기준 가계약~실거래 신고 지연 범위를 감안한 노출 종료 시점(-14일 ~ +45일) 또는 최근 활성 매물
+ *    - 시점 타당성: 실거래 계약일(신고일이 아닌 실제 계약서 작성일) 전후 가계약~본계약 직후 광고 정리 범위
+ *      (-14일 ~ +14일, 수집 공백이 있었던 경우 직전 수집일 다음 날~종료 감지일 구간 기준) 내 종료된 매물만 허용하며,
+ *      계약일 이후에야 새로 확인·등록된 단기 매물은 배제
  *    - 호가 ↔ 실거래가 괴리율: 통상적인 네고·조정 범위 내인지 검증(특수관계인 저가 직거래 오매칭 방지)
- * 2) 다중 시그널 신뢰도 점수(Score) 산정 + 1:1 배타 매칭(동일 종료 매물이 여러 거래에 중복 배정되지 않도록 보장)
+ * 3) 다중 시그널 신뢰도 점수(Score) 산정 + 1:1 배타 매칭(동일 종료 매물이 여러 거래에 중복 배정되지 않도록 보장)
  */
 object RealTxListingMatcher {
 
@@ -36,12 +43,16 @@ object RealTxListingMatcher {
         val score: Int,
         val confidence: MatchConfidence,
         val isRemoved: Boolean,
-        /** 노출 종료일(YYYY-MM-DD) 또는 활성 매물의 마지막 수집일 */
+        /** 노출 종료 감지일(YYYY-MM-DD) */
         val statusDate: String,
         val isExactFloorMatch: Boolean,
-        /** 실거래가 - 세대 최저 호가 (만원). 월세에서 보증금이 같으면 월세 차액 */
+        /** 실거래가 - 기준 호가 (만원). 월세에서 보증금이 같으면 월세 차액 */
         val priceDiffFromAskManwon: Long,
-        val isRentDiff: Boolean = false
+        val isRentDiff: Boolean = false,
+        /** 매칭 비교에 사용된 세대 기준 호가(보증금·매매가, 만원) */
+        val matchedAskPriceManwon: Long = unit.minPriceManwon,
+        /** 월세(B2)에서 매칭된 실제 광고 조건의 월세(만원) */
+        val matchedAskRentManwon: Long = unit.representative.rentPriceManwon
     ) {
         fun describeUnit(): String {
             val rep = unit.representative
@@ -54,10 +65,10 @@ object RealTxListingMatcher {
         fun describeStatusAndAsk(): String {
             val shortDate = statusDate.takeLast(5).replace("-", ".")
             val statusLabel = if (isRemoved) "$shortDate 종료" else "현재 노출 중"
-            val askText = if (unit.representative.tradeTypeCode == "B2" && unit.minRentPriceManwon > 0L) {
-                "${PriceParser.formatManwon(unit.minPriceManwon)}/${unit.minRentPriceManwon}만"
+            val askText = if (unit.representative.tradeTypeCode == "B2" && matchedAskRentManwon > 0L) {
+                "${PriceParser.formatManwon(matchedAskPriceManwon)}/${matchedAskRentManwon}만"
             } else {
-                PriceParser.formatManwon(unit.minPriceManwon)
+                PriceParser.formatManwon(matchedAskPriceManwon)
             }
             return "$statusLabel · 호가 $askText"
         }
@@ -81,7 +92,9 @@ object RealTxListingMatcher {
         val confidence: MatchConfidence,
         val score: Int,
         val priceDiffFromAskManwon: Long,
-        val isRentDiff: Boolean
+        val isRentDiff: Boolean,
+        /** 이 실거래가 매칭된 세대의 최종 노출 종료일(YYYY-MM-DD) */
+        val statusDate: String = ""
     )
 
     data class MatchingReport(
@@ -89,11 +102,23 @@ object RealTxListingMatcher {
         val byUnitId: Map<String, InferredUnitDeal> = emptyMap()
     )
 
+    private data class RentQuote(
+        val depositManwon: Long,
+        val monthlyRentManwon: Long
+    )
+
     private data class CandidateEntry(
         val unit: ListingUnit,
-        val isRemoved: Boolean,
         val statusDate: String,
-        val parsedDate: LocalDate?
+        val removedDate: LocalDate,
+        /** 직전 수집일 다음 날 또는 순차 광고 철회 시작일(수집 공백 최대 MAX_SYNC_GAP_SLACK_DAYS 한도) */
+        val earliestRemovalDate: LocalDate,
+        /** 앱 미실행으로 인한 순수 수집 공백 일수(매일 수집 시 0) */
+        val syncGapDays: Long,
+        /** 세대에 속했던 광고들의 가장 이른 확인매물일자(파싱 가능한 값이 없으면 null) */
+        val earliestConfirmDate: LocalDate?,
+        /** 월세(B2) 세대의 실제 개별 광고별 (보증금, 월세) 조건 목록 */
+        val rentQuotes: List<RentQuote>
     )
 
     fun transactionKey(tx: RealTransactionEntity): String {
@@ -106,28 +131,38 @@ object RealTxListingMatcher {
         removedArticles: List<ArticleSnapshotEntity>,
         latestArticles: List<ArticleSnapshotEntity>,
         pyeongs: List<ComplexPyeongInfo>,
-        officialPrices: List<OfficialPriceEntity> = emptyList()
+        officialPrices: List<OfficialPriceEntity> = emptyList(),
+        snapshotDates: List<String> = emptyList()
     ): MatchingReport {
         if (transactions.isEmpty() || (removedArticles.isEmpty() && latestArticles.isEmpty())) {
             return MatchingReport()
         }
 
-        val candidates = buildCandidatePool(removedArticles, latestArticles)
-        if (candidates.isEmpty()) return MatchingReport()
-
         val structureIndex = DongFloorAreaIndex.build(officialPrices, pyeongs)
+        val candidates = buildCandidatePool(
+            removedArticles = removedArticles,
+            latestArticles = latestArticles,
+            pyeongs = pyeongs,
+            structureIndex = structureIndex,
+            snapshotDates = snapshotDates
+        )
+        if (candidates.isEmpty()) return MatchingReport()
 
         data class RawScore(
             val txIdx: Int,
             val candIdx: Int,
             override val score: Int,
             override val isExactFloorMatch: Boolean,
+            val isPromptRemoval: Boolean,
             val daysDiffAbs: Long,
             override val priceDiff: Long,
-            override val isRentDiff: Boolean
+            override val isRentDiff: Boolean,
+            override val matchedAskPriceManwon: Long,
+            override val matchedAskRentManwon: Long
         ) : AnyScore
 
         val rawScoresByTx = HashMap<Int, MutableList<RawScore>>()
+        val rawScoresByCand = HashMap<Int, MutableList<RawScore>>()
 
         for (txIdx in transactions.indices) {
             val tx = transactions[txIdx]
@@ -146,24 +181,27 @@ object RealTxListingMatcher {
                     structureIndex = structureIndex
                 ) ?: continue
 
-                rawScoresByTx.getOrPut(txIdx) { mutableListOf() }.add(
-                    RawScore(
-                        txIdx = txIdx,
-                        candIdx = candIdx,
-                        score = evaluated.score,
-                        isExactFloorMatch = evaluated.isExactFloorMatch,
-                        daysDiffAbs = evaluated.daysDiffAbs,
-                        priceDiff = evaluated.priceDiff,
-                        isRentDiff = evaluated.isRentDiff
-                    )
+                val raw = RawScore(
+                    txIdx = txIdx,
+                    candIdx = candIdx,
+                    score = evaluated.score,
+                    isExactFloorMatch = evaluated.isExactFloorMatch,
+                    isPromptRemoval = evaluated.isPromptRemoval,
+                    daysDiffAbs = evaluated.daysDiffAbs,
+                    priceDiff = evaluated.priceDiff,
+                    isRentDiff = evaluated.isRentDiff,
+                    matchedAskPriceManwon = evaluated.matchedAskPriceManwon,
+                    matchedAskRentManwon = evaluated.matchedAskRentManwon
                 )
+                rawScoresByTx.getOrPut(txIdx) { mutableListOf() }.add(raw)
+                rawScoresByCand.getOrPut(candIdx) { mutableListOf() }.add(raw)
             }
         }
 
         if (rawScoresByTx.isEmpty()) return MatchingReport()
 
-        // 모든 (실거래, 후보 세대) 쌍을 점수 높은 순 → 계약일-종료일 간격 짧은 순으로 정렬해
-        // 동일 종료 매물이 두 개의 다른 실거래에 중복으로 1순위 배정되지 않도록 1:1 우선 배정합니다.
+        // 모든 (실거래, 종료 후보 세대) 쌍을 점수 높은 순 → 계약일-종료일 간격 짧은 순으로 정렬해
+        // 동일 종료 매물이 두 개의 다른 실거래에 중복으로 1순위 배정되지 않도록 1:1 배타 배정합니다.
         val allPairs = rawScoresByTx.values.flatten().sortedWith(
             compareByDescending<RawScore> { it.score }
                 .thenBy { it.daysDiffAbs }
@@ -176,13 +214,10 @@ object RealTxListingMatcher {
 
         for (pair in allPairs) {
             if (pair.txIdx in assignedTxIndices) continue
-            val cand = candidates[pair.candIdx]
-            if (cand.isRemoved && pair.candIdx in claimedRemovedCandIndices) continue
+            if (pair.candIdx in claimedRemovedCandIndices) continue
 
             assignedTxIndices.add(pair.txIdx)
-            if (cand.isRemoved) {
-                claimedRemovedCandIndices.add(pair.candIdx)
-            }
+            claimedRemovedCandIndices.add(pair.candIdx)
             primaryByTxIdx[pair.txIdx] = pair
         }
 
@@ -194,7 +229,6 @@ object RealTxListingMatcher {
             val txAll = rawScoresByTx[txIdx].orEmpty()
                 .filter { raw ->
                     raw.candIdx == primaryRaw.candIdx ||
-                        !candidates[raw.candIdx].isRemoved ||
                         raw.candIdx !in claimedRemovedCandIndices
                 }
                 .sortedWith(
@@ -203,15 +237,29 @@ object RealTxListingMatcher {
                         .thenBy { it.daysDiffAbs }
                 )
 
-            val secondScore = txAll.getOrNull(1)?.score ?: 0
-            val primaryConf = classifyConfidence(primaryRaw.score, secondScore)
+            val secondCandScore = txAll.getOrNull(1)?.score ?: 0
+            // 반대로 종료 매물은 1건인데 같은 층·인접 시점의 다른 미배정(또는 더 낮은 점수 배정) 실거래도 이 매물에 높은 점수를 받는 경우,
+            // 어느 실거래가 이 매물인지 단정할 수 없으므로 경합 점수로 반영해 '유력' 과신을 방지합니다.
+            val competingTxScore = rawScoresByCand[primaryRaw.candIdx].orEmpty()
+                .filter { other ->
+                    other.txIdx != txIdx &&
+                        other.score > (primaryByTxIdx[other.txIdx]?.score ?: 0)
+                }
+                .maxOfOrNull { it.score } ?: 0
+            val effectiveRunnerUpScore = maxOf(secondCandScore, competingTxScore)
+
+            val primaryConf = classifyConfidence(
+                primaryRaw.score,
+                effectiveRunnerUpScore,
+                primaryRaw.isPromptRemoval
+            )
             val primaryCand = toCandidateModel(candidates[primaryRaw.candIdx], primaryRaw, primaryConf)
 
             val alternatives = txAll.drop(1)
                 .filter { primaryRaw.score - it.score <= ALTERNATIVE_SCORE_WINDOW }
                 .take(MAX_ALTERNATIVES)
                 .map { altRaw ->
-                    val altConf = classifyConfidence(altRaw.score, primaryRaw.score)
+                    val altConf = classifyConfidence(altRaw.score, primaryRaw.score, altRaw.isPromptRemoval)
                     toCandidateModel(candidates[altRaw.candIdx], altRaw, altConf)
                 }
 
@@ -223,13 +271,14 @@ object RealTxListingMatcher {
             )
 
             val unitId = primaryCand.unit.unitId
-            if (primaryCand.isRemoved && primaryRaw.score >= REVERSE_BADGE_MIN_SCORE && unitId !in byUnitId) {
+            if (primaryRaw.score >= REVERSE_BADGE_MIN_SCORE && unitId !in byUnitId) {
                 byUnitId[unitId] = InferredUnitDeal(
                     transaction = tx,
                     confidence = primaryConf,
                     score = primaryRaw.score,
                     priceDiffFromAskManwon = primaryRaw.priceDiff,
-                    isRentDiff = primaryRaw.isRentDiff
+                    isRentDiff = primaryRaw.isRentDiff,
+                    statusDate = primaryCand.statusDate
                 )
             }
         }
@@ -245,11 +294,13 @@ object RealTxListingMatcher {
         unit = entry.unit,
         score = raw.score,
         confidence = confidence,
-        isRemoved = entry.isRemoved,
+        isRemoved = true,
         statusDate = entry.statusDate,
         isExactFloorMatch = raw.isExactFloorMatch,
         priceDiffFromAskManwon = raw.priceDiff,
-        isRentDiff = raw.isRentDiff
+        isRentDiff = raw.isRentDiff,
+        matchedAskPriceManwon = raw.matchedAskPriceManwon,
+        matchedAskRentManwon = raw.matchedAskRentManwon
     )
 
     private interface AnyScore {
@@ -257,75 +308,234 @@ object RealTxListingMatcher {
         val isExactFloorMatch: Boolean
         val priceDiff: Long
         val isRentDiff: Boolean
+        val matchedAskPriceManwon: Long
+        val matchedAskRentManwon: Long
     }
 
     private data class PairEvaluation(
         override val score: Int,
         override val isExactFloorMatch: Boolean,
+        val isPromptRemoval: Boolean,
         val daysDiffAbs: Long,
         override val priceDiff: Long,
-        override val isRentDiff: Boolean
+        override val isRentDiff: Boolean,
+        override val matchedAskPriceManwon: Long,
+        override val matchedAskRentManwon: Long
     ) : AnyScore
 
     private fun buildCandidatePool(
         removedArticles: List<ArticleSnapshotEntity>,
-        latestArticles: List<ArticleSnapshotEntity>
+        latestArticles: List<ArticleSnapshotEntity>,
+        pyeongs: List<ComplexPyeongInfo>,
+        structureIndex: DongFloorAreaIndex,
+        snapshotDates: List<String>
     ): List<CandidateEntry> {
         val latestDate = latestArticles.maxOfOrNull { it.date }.orEmpty()
+        val parsedLatestDate = parseIsoDate(latestDate)
         val activeLatest = latestArticles.filter { it.isActive }
         val activeUnits = ListingUnit.fromArticles(activeLatest)
         val activeUnitIds = activeUnits.map { it.unitId }.toHashSet()
+        val earliestActiveConfirmByUnitId: Map<String, LocalDate> = activeLatest
+            .groupBy { it.effectiveUnitId }
+            .mapNotNull { (unitId, ads) ->
+                val minConfirm = ads.mapNotNull { parseConfirmDate(it.articleConfirmYmd) }.minOrNull()
+                if (minConfirm != null) unitId to minConfirm else null
+            }
+            .toMap()
 
-        val combinedRemoved = (removedArticles + latestArticles.filter { it.changeStatus == ArticleSnapshotEntity.CHANGE_REMOVED })
-            .distinctBy { "${it.date}|${it.articleNo}" }
+        // 최신 수집일에 노출 중인 구체 층수 세대를 (거래유형|동|층|평형) 별로 색인화:
+        // 다른 중개사·변경된 호가로 재등록되어 새 unitId 를 부여받은 경우에도 현재 노출 중인 집이면 종료 후보에서 배제합니다.
+        val activeExactBySlot = HashMap<String, MutableList<ListingUnit>>()
+        for (activeUnit in activeUnits) {
+            val rep = activeUnit.representative
+            val dong = DetailFilterMatcher.normalizeDong(rep.buildingName)
+            val floor = ArticleIdentityMatcher.parseFloorSpec(rep.floorInfo).exactFloorNumber
+            val areaKey = resolveCanonicalAreaKey(rep.areaNo, rep.areaName, pyeongs)
+            if (dong.isNotEmpty() && floor != null && areaKey.isNotEmpty()) {
+                activeExactBySlot.getOrPut("${rep.tradeTypeCode}|$dong|$floor|$areaKey") { mutableListOf() }
+                    .add(activeUnit)
+            }
+        }
+
+        val combinedClosingRows = (
+            removedArticles.filter {
+                it.changeStatus == ArticleSnapshotEntity.CHANGE_REMOVED ||
+                    it.changeStatus == ArticleSnapshotEntity.CHANGE_AD_WITHDRAWN
+            } + latestArticles.filter {
+                it.changeStatus == ArticleSnapshotEntity.CHANGE_REMOVED ||
+                    it.changeStatus == ArticleSnapshotEntity.CHANGE_AD_WITHDRAWN
+            }
+            ).distinctBy { "${it.date}|${it.articleNo}|${it.changeStatus}" }
+        if (combinedClosingRows.isEmpty()) return emptyList()
+
+        val sortedSnapshotDates = (
+            snapshotDates +
+                latestArticles.map { it.date } +
+                combinedClosingRows.map { it.date }
+            )
+            .mapNotNull { parseIsoDate(it) }
+            .distinct()
+            .sorted()
 
         val entries = mutableListOf<CandidateEntry>()
 
-        // 1) 노출 종료된 세대: 현재 다시 활성화된 세대(일시 미노출 후 복귀·재등록)는 제외하고,
-        //    각 세대의 가장 최근 종료일 기록을 후보로 사용합니다.
-        combinedRemoved
+        // 실제로 최종 노출 종료(CHANGE_REMOVED)된 세대만 후보로 구성합니다.
+        // 실거래에 등재된 계약 건은 이미 계약서를 작성하고 광고를 내린 상태여야 하므로 현재 노출 중인 매물은 포함하지 않습니다.
+        combinedClosingRows
             .groupBy { it.effectiveUnitId }
             .forEach { (unitId, rows) ->
-                val lastRemovedDate = rows.maxOf { it.date }
-                if (unitId in activeUnitIds && latestDate > lastRemovedDate) {
+                val removedOnlyRows = rows.filter { it.changeStatus == ArticleSnapshotEntity.CHANGE_REMOVED }
+                if (removedOnlyRows.isEmpty()) return@forEach
+
+                val lastRemovedDate = removedOnlyRows.maxOf { it.date }
+                val parsedRemovedDate = parseIsoDate(lastRemovedDate) ?: return@forEach
+
+                // 1) 동일 세대 ID 가 최신 수집일에 다시 활성화되어 노출 중이면 거래 완료 매물이 아님
+                if (unitId in activeUnitIds && (latestDate.isEmpty() || latestDate >= lastRemovedDate)) {
                     return@forEach
                 }
-                val lastDayRows = rows.filter { it.date == lastRemovedDate }
-                // 과거 광고 중 구체 층수가 있었는데 마지막 날 광고에만 비노출 층수가 남은 경우 층수 정보 보강
-                val exactFloorFallback = rows.firstOrNull { it.isExactFloor && it.floorInfo.isNotBlank() }
-                val enrichedRows = if (exactFloorFallback != null && lastDayRows.none { it.isExactFloor }) {
-                    lastDayRows.map {
-                        it.copy(floorInfo = exactFloorFallback.floorInfo, isExactFloor = true)
+
+                // 여러 중개사가 올린 세대는 계약 직후 거래 중개사부터 먼저 광고를 내리고(AD_WITHDRAWN),
+                // 며칠 뒤 마지막 중개사 광고가 내려갈 때 비로소 REMOVED 가 기록됩니다.
+                // 최종 종료일 직전 CLOSING_WAVE_DAYS 이내에 먼저 내려간 같은 세대 광고들을 함께 묶어
+                // 거래 중개사의 구체 층수·실제 최저 호가·광고 철회 시작일을 복원합니다.
+                val waveStartFloor = parsedRemovedDate.minusDays(CLOSING_WAVE_DAYS)
+                val closingWaveRows = rows
+                    .filter { row ->
+                        val d = parseIsoDate(row.date)
+                        d != null && !d.isBefore(waveStartFloor) && !d.isAfter(parsedRemovedDate)
                     }
-                } else {
-                    lastDayRows
+                    .ifEmpty { removedOnlyRows.filter { it.date == lastRemovedDate } }
+
+                val firstWaveDate = closingWaveRows
+                    .mapNotNull { parseIsoDate(it.date) }
+                    .minOrNull() ?: parsedRemovedDate
+
+                val dedupedWaveAds = closingWaveRows
+                    .groupBy { it.articleNo }
+                    .values
+                    .map { sameNoRows -> sameNoRows.maxByOrNull { it.date }!! }
+
+                // 동일 세대 광고 중 하나라도 구체 층수(예: 15/29)가 있었다면 비노출 층수(예: 중/29) 최저가 광고에도 층수를 보강해
+                // 대표 광고가 최저 호가와 구체 층수를 모두 유지하도록 합니다.
+                val exactFloorSource = dedupedWaveAds.firstOrNull { it.isExactFloor && it.floorInfo.isNotBlank() }
+                    ?: rows.firstOrNull { it.isExactFloor && it.floorInfo.isNotBlank() }
+
+                val normalizedForUnit = dedupedWaveAds.map { ad ->
+                    val withFloor = if (exactFloorSource != null && !ad.isExactFloor) {
+                        ad.copy(floorInfo = exactFloorSource.floorInfo, isExactFloor = true)
+                    } else {
+                        ad
+                    }
+                    withFloor.copy(
+                        date = lastRemovedDate,
+                        changeStatus = ArticleSnapshotEntity.CHANGE_REMOVED
+                    )
                 }
 
-                val unit = ListingUnit.fromArticles(enrichedRows).firstOrNull() ?: return@forEach
+                val unit = ListingUnit.fromArticles(normalizedForUnit).firstOrNull() ?: return@forEach
+
+                // 2) 새 unitId 로 재등록되어 현재 여전히 노출 중인 동일 세대인지 교차 검증
+                if (parsedLatestDate != null && !parsedLatestDate.isBefore(parsedRemovedDate)) {
+                    val daysSinceRemoved = ChronoUnit.DAYS.between(parsedRemovedDate, parsedLatestDate)
+                    if (daysSinceRemoved <= RELIST_SUPPRESSION_DAYS &&
+                        isPhysicalUnitStillActive(
+                            removedUnit = unit,
+                            parsedRemovedDate = parsedRemovedDate,
+                            pyeongs = pyeongs,
+                            structureIndex = structureIndex,
+                            activeExactBySlot = activeExactBySlot,
+                            earliestActiveConfirmByUnitId = earliestActiveConfirmByUnitId
+                        )
+                    ) {
+                        return@forEach
+                    }
+                }
+
+                val prevSnapshotDate = sortedSnapshotDates.lastOrNull { it.isBefore(firstWaveDate) }
+                val earliestRemovalDate = if (prevSnapshotDate != null) {
+                    maxOf(
+                        prevSnapshotDate.plusDays(1),
+                        firstWaveDate.minusDays(MAX_SYNC_GAP_SLACK_DAYS)
+                    )
+                } else {
+                    firstWaveDate
+                }
+                val syncGapDays = ChronoUnit.DAYS.between(earliestRemovalDate, firstWaveDate).coerceAtLeast(0L)
+
+                val earliestConfirmDate = rows
+                    .mapNotNull { parseConfirmDate(it.articleConfirmYmd) }
+                    .minOrNull()
+
+                val rentQuotes = if (unit.representative.tradeTypeCode == "B2") {
+                    normalizedForUnit
+                        .filter { it.priceManwon > 0L || it.rentPriceManwon > 0L }
+                        .map { RentQuote(it.priceManwon, it.rentPriceManwon) }
+                        .distinct()
+                } else {
+                    emptyList()
+                }
+
                 entries.add(
                     CandidateEntry(
                         unit = unit,
-                        isRemoved = true,
                         statusDate = lastRemovedDate,
-                        parsedDate = parseIsoDate(lastRemovedDate)
+                        removedDate = parsedRemovedDate,
+                        earliestRemovalDate = earliestRemovalDate,
+                        syncGapDays = syncGapDays,
+                        earliestConfirmDate = earliestConfirmDate,
+                        rentQuotes = rentQuotes
                     )
                 )
             }
 
-        // 2) 아직 노출 중인 세대(계약 직후 중개사가 아직 광고를 내리지 않은 경우 대비)
-        val parsedLatestDate = parseIsoDate(latestDate)
-        activeUnits.forEach { unit ->
-            entries.add(
-                CandidateEntry(
-                    unit = unit,
-                    isRemoved = false,
-                    statusDate = latestDate,
-                    parsedDate = parsedLatestDate
-                )
-            )
+        return entries
+    }
+
+    /**
+     * 종료 기록된 구체 층수 세대가 다른 중개사·변경된 호가로 재등록되어(새 unitId)
+     * 최신 수집일 현재 여전히 매물로 나와 있는지 판별합니다.
+     */
+    private fun isPhysicalUnitStillActive(
+        removedUnit: ListingUnit,
+        parsedRemovedDate: LocalDate,
+        pyeongs: List<ComplexPyeongInfo>,
+        structureIndex: DongFloorAreaIndex,
+        activeExactBySlot: Map<String, List<ListingUnit>>,
+        earliestActiveConfirmByUnitId: Map<String, LocalDate>
+    ): Boolean {
+        val rep = removedUnit.representative
+        val dong = DetailFilterMatcher.normalizeDong(rep.buildingName)
+        val floor = ArticleIdentityMatcher.parseFloorSpec(rep.floorInfo).exactFloorNumber
+        val areaKey = resolveCanonicalAreaKey(rep.areaNo, rep.areaName, pyeongs)
+        if (dong.isEmpty() || floor == null || areaKey.isEmpty()) return false
+
+        val activeInSlot = activeExactBySlot["${rep.tradeTypeCode}|$dong|$floor|$areaKey"].orEmpty()
+        if (activeInSlot.isEmpty()) return false
+
+        val totalHouseholds = structureIndex.householdCount(dong, floor, areaKey)
+        if (totalHouseholds != null && totalHouseholds > 0) {
+            // 해당 동·층·평형의 전체 세대 수만큼 현재 매물이 모두 나와 있다면 팔려서 빠진 세대가 없음
+            return activeInSlot.size >= totalHouseholds
         }
 
-        return entries
+        // 공시가격 세대 구조가 아직 없는 경우:
+        // 종료일 이전부터 이미 확인·노출 중이던 별개 옆집 매물(confirmDate < removedDate)은 제외하고,
+        // 종료일 이후에 올라온 동일 동·층·평형·향(상충 속성 없음) 활성 세대가 있을 때만 재등록으로 간주합니다.
+        val remDir = rep.direction.trim()
+        return activeInSlot.any { active ->
+            val activeConfirm = earliestActiveConfirmByUnitId[active.unitId]
+            if (activeConfirm != null && activeConfirm.isBefore(parsedRemovedDate)) {
+                return@any false
+            }
+            val actRep = active.representative
+            val actDir = actRep.direction.trim()
+            val sameDirection = remDir.isEmpty() || actDir.isEmpty() || remDir == actDir
+            sameDirection && !ArticleIdentityMatcher.hasConflictingUnitAttributes(
+                rep.articleFeatureDesc,
+                actRep.articleFeatureDesc
+            )
+        }
     }
 
     private fun evaluatePair(
@@ -345,7 +555,12 @@ object RealTxListingMatcher {
         // 2. 평형(세부 타입) 일치
         if (!isSameAreaType(tx, rep, pyeongs)) return null
 
-        // 3. 동 정보 일치 (실거래에 동이 명시된 경우) 및 공시가격 동·층·평형 구조 교차 검증
+        // 3. 계약일 이후에야 새로 확인·등록된 매물 배제 (계약 시점에 존재하지 않던 단기 매물 오매칭 방지)
+        if (entry.earliestConfirmDate != null && entry.earliestConfirmDate.isAfter(txDate.plusDays(1))) {
+            return null
+        }
+
+        // 4. 동 정보 일치 (실거래에 동이 명시된 경우) 및 공시가격 동·층·평형 구조 교차 검증
         val candDong = DetailFilterMatcher.normalizeDong(rep.buildingName)
         if (tx.buildingName.isNotBlank() && candDong.isNotEmpty()) {
             if (DetailFilterMatcher.normalizeDong(tx.buildingName) != candDong) return null
@@ -356,7 +571,7 @@ object RealTxListingMatcher {
             return null
         }
 
-        // 4. 층수 호환성 검증
+        // 5. 층수 호환성 검증
         val candFloorSpec = ArticleIdentityMatcher.parseFloorSpec(rep.floorInfo)
         val candTotalFloor = candFloorSpec.totalFloorPart.removeSuffix("층").toIntOrNull()
         if (candTotalFloor != null && candTotalFloor > 0 && txFloor > candTotalFloor) {
@@ -382,25 +597,27 @@ object RealTxListingMatcher {
             isExactFloorMatch = false
         }
 
-        // 5. 계약일 ↔ 노출 종료일(또는 현재 노출일) 시점 타당성
-        val statusDate = entry.parsedDate ?: return null
-        val daysFromTx = ChronoUnit.DAYS.between(txDate, statusDate)
-        val timingScore = if (entry.isRemoved) {
-            when {
-                daysFromTx in -3L..14L -> 30
-                daysFromTx in -7L..-4L || daysFromTx in 15L..30L -> 22
-                daysFromTx in -14L..-8L || daysFromTx in 31L..45L -> 14
-                else -> return null
-            }
-        } else {
-            // 아직 광고가 내려가지 않은 매물은 최근 계약 건(-3일 ~ +30일)에 한해서만 낮은 점수로 후보 허용
-            if (daysFromTx in -3L..30L) 6 else return null
+        // 6. 계약일 ↔ 노출 종료일 시점 타당성
+        // 실거래 계약일은 신고일이 아닌 실제 계약서 작성일이므로, 가계약~본계약 직후(계약일 전후 2주 이내)에 매물이 내려가야 합니다.
+        val effectiveDaysFromTx = when {
+            txDate.isBefore(entry.earliestRemovalDate) -> ChronoUnit.DAYS.between(txDate, entry.earliestRemovalDate)
+            txDate.isAfter(entry.removedDate) -> ChronoUnit.DAYS.between(txDate, entry.removedDate)
+            else -> 0L
         }
+        val baseTimingScore = when {
+            effectiveDaysFromTx in -5L..5L -> 30
+            effectiveDaysFromTx in -10L..-6L || effectiveDaysFromTx in 6L..9L -> 22
+            effectiveDaysFromTx in -14L..-11L || effectiveDaysFromTx in 10L..14L -> 14
+            else -> return null
+        }
+        val gapPenalty = ((entry.syncGapDays * 2L) / 3L).toInt().coerceAtMost(10)
+        val timingScore = (baseTimingScore - gapPenalty).coerceAtLeast(8)
+        val isPromptRemoval = effectiveDaysFromTx in -10L..9L && entry.syncGapDays <= 5L
 
-        // 6. 호가 ↔ 실거래가 가격 근접도
-        val priceEval = evaluatePriceProximity(tx, unit) ?: return null
+        // 7. 호가 ↔ 실거래가 가격 근접도
+        val priceEval = evaluatePriceProximity(tx, unit, entry.rentQuotes) ?: return null
 
-        // 7. 동 구조 보너스
+        // 8. 동 구조 보너스
         var structureBonus = 0
         if (tx.buildingName.isNotBlank() && candDong.isNotEmpty() &&
             DetailFilterMatcher.normalizeDong(tx.buildingName) == candDong
@@ -414,55 +631,104 @@ object RealTxListingMatcher {
         val totalScore = floorScore + timingScore + priceEval.score + structureBonus
         if (totalScore < MIN_MATCH_SCORE) return null
 
+        val daysToFinalRemoved = abs(ChronoUnit.DAYS.between(txDate, entry.removedDate))
         return PairEvaluation(
             score = totalScore,
             isExactFloorMatch = isExactFloorMatch,
-            daysDiffAbs = abs(daysFromTx),
+            isPromptRemoval = isPromptRemoval,
+            daysDiffAbs = abs(effectiveDaysFromTx) * 10L + entry.syncGapDays * 5L + daysToFinalRemoved,
             priceDiff = priceEval.diffManwon,
-            isRentDiff = priceEval.isRentDiff
+            isRentDiff = priceEval.isRentDiff,
+            matchedAskPriceManwon = priceEval.matchedAskPriceManwon,
+            matchedAskRentManwon = priceEval.matchedAskRentManwon
         )
     }
 
     private data class PriceEvaluation(
         val score: Int,
         val diffManwon: Long,
-        val isRentDiff: Boolean
+        val isRentDiff: Boolean,
+        val matchedAskPriceManwon: Long,
+        val matchedAskRentManwon: Long = 0L
     )
 
     private fun evaluatePriceProximity(
         tx: RealTransactionEntity,
-        unit: ListingUnit
+        unit: ListingUnit,
+        rentQuotes: List<RentQuote>
     ): PriceEvaluation? {
         val minAsk = unit.minPriceManwon
         val maxAsk = unit.maxPriceManwon.coerceAtLeast(minAsk)
 
         if (tx.tradeTypeCode == "B2") {
-            // 월세: 보증금+월세 환산보증금(전월세전환율 약 5.5% 기준: 월세 * 220)으로 전체 규모 유사도를 평가
-            val askRent = unit.minRentPriceManwon
-            if (minAsk <= 0L && askRent <= 0L) return null
             if (tx.dealPriceManwon <= 0L && tx.monthlyRentManwon <= 0L) return null
+            val quotes = rentQuotes.ifEmpty {
+                val rep = unit.representative
+                if (rep.priceManwon > 0L || rep.rentPriceManwon > 0L) {
+                    listOf(RentQuote(rep.priceManwon, rep.rentPriceManwon))
+                } else {
+                    emptyList()
+                }
+            }
+            if (quotes.isEmpty()) return null
 
-            val depositDiff = tx.dealPriceManwon - minAsk
-            val rentDiff = tx.monthlyRentManwon - askRent
-            val askConverted = minAsk + askRent * RENT_CONVERSION_MULTIPLIER
             val txConverted = tx.dealPriceManwon + tx.monthlyRentManwon * RENT_CONVERSION_MULTIPLIER
-            if (askConverted <= 0L) return null
+            val convertedValues = quotes.map { it.depositManwon + it.monthlyRentManwon * RENT_CONVERSION_MULTIPLIER }
+            val minConverted = convertedValues.minOrNull() ?: 0L
+            val maxConverted = convertedValues.maxOrNull() ?: 0L
+            val isBetweenAdvertisedOptions = quotes.size >= 2 && txConverted in minConverted..maxConverted
 
-            val convGapRatio = abs(txConverted - askConverted).toDouble() / askConverted.toDouble()
-            if (convGapRatio > 0.18) return null
+            // 세대에 등록된 실제 개별 광고의 (보증금, 월세) 쌍 각각과 대조해 가장 잘 맞는 조건을 선택합니다.
+            var bestEval: PriceEvaluation? = null
+            var bestConvGap = Double.MAX_VALUE
 
-            val score = when {
-                depositDiff == 0L && abs(rentDiff) <= 5L -> 25
-                abs(depositDiff) <= 1_000L && abs(rentDiff) <= 15L -> 22
-                convGapRatio <= 0.05 -> 18
-                convGapRatio <= 0.10 -> 12
-                else -> 6
+            for (quote in quotes) {
+                val askDeposit = quote.depositManwon
+                val askRent = quote.monthlyRentManwon
+                val askConverted = askDeposit + askRent * RENT_CONVERSION_MULTIPLIER
+                if (askConverted <= 0L) continue
+
+                val depositDiff = tx.dealPriceManwon - askDeposit
+                val rentDiff = tx.monthlyRentManwon - askRent
+                val convGapRatio = abs(txConverted - askConverted).toDouble() / askConverted.toDouble()
+                if (convGapRatio > 0.18 && !isBetweenAdvertisedOptions) continue
+
+                val baseScore = when {
+                    depositDiff == 0L && abs(rentDiff) <= 5L -> 25
+                    abs(depositDiff) <= 1_000L && abs(rentDiff) <= 15L -> 22
+                    convGapRatio <= 0.05 -> 18
+                    convGapRatio <= 0.10 -> 12
+                    else -> 6
+                }
+                // 두 보증금/월세 광고 조건 사이로 보증금·월세 비율을 조율해 계약한 경우(환산보증금 범위 내) 점수 보정
+                val score = if (isBetweenAdvertisedOptions) maxOf(baseScore, 20) else baseScore
+                val candidateEval = if (depositDiff == 0L && askRent > 0L) {
+                    PriceEvaluation(
+                        score = score,
+                        diffManwon = rentDiff,
+                        isRentDiff = true,
+                        matchedAskPriceManwon = askDeposit,
+                        matchedAskRentManwon = askRent
+                    )
+                } else {
+                    PriceEvaluation(
+                        score = score,
+                        diffManwon = depositDiff,
+                        isRentDiff = false,
+                        matchedAskPriceManwon = askDeposit,
+                        matchedAskRentManwon = askRent
+                    )
+                }
+
+                if (bestEval == null ||
+                    candidateEval.score > bestEval.score ||
+                    (candidateEval.score == bestEval.score && convGapRatio < bestConvGap)
+                ) {
+                    bestEval = candidateEval
+                    bestConvGap = convGapRatio
+                }
             }
-            return if (depositDiff == 0L && askRent > 0L) {
-                PriceEvaluation(score = score, diffManwon = rentDiff, isRentDiff = true)
-            } else {
-                PriceEvaluation(score = score, diffManwon = depositDiff, isRentDiff = false)
-            }
+            return bestEval
         }
 
         // 매매(A1) · 전세(B1)
@@ -472,7 +738,12 @@ object RealTxListingMatcher {
 
         // 중개사별 최저~최고 호가 범위 안에 정확히 들어온 경우
         if (deal in minAsk..maxAsk) {
-            return PriceEvaluation(score = 25, diffManwon = diffFromMin, isRentDiff = false)
+            return PriceEvaluation(
+                score = 25,
+                diffManwon = diffFromMin,
+                isRentDiff = false,
+                matchedAskPriceManwon = minAsk
+            )
         }
 
         val ratioFromMin = diffFromMin.toDouble() / minAsk.toDouble()
@@ -487,7 +758,12 @@ object RealTxListingMatcher {
             ratioFromMin in -0.09..-0.06 || ratioFromMax in 0.02..0.05 -> 10
             else -> 4
         }
-        return PriceEvaluation(score = score, diffManwon = diffFromMin, isRentDiff = false)
+        return PriceEvaluation(
+            score = score,
+            diffManwon = diffFromMin,
+            isRentDiff = false,
+            matchedAskPriceManwon = minAsk
+        )
     }
 
     private fun isSameAreaType(
@@ -525,10 +801,14 @@ object RealTxListingMatcher {
         return areaNo.ifBlank { normName }
     }
 
-    private fun classifyConfidence(topScore: Int, runnerUpScore: Int): MatchConfidence {
+    private fun classifyConfidence(
+        topScore: Int,
+        runnerUpScore: Int,
+        isPromptRemoval: Boolean
+    ): MatchConfidence {
         val margin = topScore - runnerUpScore
         return when {
-            topScore >= 85 && margin >= 12 -> MatchConfidence.HIGH
+            topScore >= 85 && margin >= 12 && isPromptRemoval -> MatchConfidence.HIGH
             topScore >= 65 -> MatchConfidence.MEDIUM
             else -> MatchConfidence.LOW
         }
@@ -555,12 +835,35 @@ object RealTxListingMatcher {
         }
     }
 
+    private fun parseConfirmDate(raw: String): LocalDate? {
+        if (raw.isBlank()) return null
+        val digits = raw.filter { it.isDigit() }
+        return try {
+            when (digits.length) {
+                8 -> LocalDate.of(
+                    digits.substring(0, 4).toInt(),
+                    digits.substring(4, 6).toInt(),
+                    digits.substring(6, 8).toInt()
+                )
+                6 -> LocalDate.of(
+                    2000 + digits.substring(0, 2).toInt(),
+                    digits.substring(2, 4).toInt(),
+                    digits.substring(4, 6).toInt()
+                )
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
      * 공시가격의 동·호수(예: 104동 1502호 → 15층) 데이터를 활용해
-     * 특정 동·층에 해당 평형 타입이 실제로 존재하는지 검증합니다.
+     * 특정 동·층에 해당 평형 타입이 실제로 존재하는지 및 몇 세대가 존재하는지 검증합니다.
      */
     private class DongFloorAreaIndex private constructor(
         private val dongsByFloorAndArea: Map<String, Set<String>>,
+        private val hoSetByDongFloorArea: Map<String, Set<String>>,
         private val coveredDongs: Set<String>
     ) {
         fun isPossible(normalizedDong: String, floor: Int, canonicalAreaKey: String): Boolean {
@@ -568,6 +871,11 @@ object RealTxListingMatcher {
             val validDongs = dongsByFloorAndArea["$floor|$canonicalAreaKey"] ?: return true
             // 다른 동에는 해당 층·타입 세대가 분명히 존재하는데 이 동에만 없다면 구조상 불가능한 동으로 배제
             return validDongs.isEmpty() || normalizedDong in validDongs
+        }
+
+        fun householdCount(normalizedDong: String, floor: Int, canonicalAreaKey: String): Int? {
+            if (canonicalAreaKey.isEmpty() || normalizedDong !in coveredDongs) return null
+            return hoSetByDongFloorArea["$normalizedDong|$floor|$canonicalAreaKey"]?.size ?: 0
         }
 
         fun structureBonus(normalizedDong: String, floor: Int, canonicalAreaKey: String): Int {
@@ -584,10 +892,11 @@ object RealTxListingMatcher {
                 officialPrices: List<OfficialPriceEntity>,
                 pyeongs: List<ComplexPyeongInfo>
             ): DongFloorAreaIndex {
-                if (officialPrices.isEmpty()) return DongFloorAreaIndex(emptyMap(), emptySet())
+                if (officialPrices.isEmpty()) return DongFloorAreaIndex(emptyMap(), emptyMap(), emptySet())
 
                 val map = HashMap<String, MutableSet<String>>()
-                val dongUnitCounts = HashMap<String, Int>()
+                val hoMap = HashMap<String, MutableSet<String>>()
+                val dongDistinctHos = HashMap<String, MutableSet<String>>()
 
                 for (op in officialPrices) {
                     if (DetailFilterMatcher.isComplexWideLabel(op.dongName)) continue
@@ -603,16 +912,20 @@ object RealTxListingMatcher {
                     if (areaKey.isEmpty()) continue
 
                     map.getOrPut("$floor|$areaKey") { HashSet() }.add(dong)
-                    dongUnitCounts[dong] = (dongUnitCounts[dong] ?: 0) + 1
+                    hoMap.getOrPut("$dong|$floor|$areaKey") { HashSet() }.add(hoDigits)
+                    dongDistinctHos.getOrPut(dong) { HashSet() }.add(hoDigits)
                 }
 
-                val covered = dongUnitCounts.filterValues { it >= 5 }.keys
-                return DongFloorAreaIndex(map, covered)
+                val covered = dongDistinctHos.filterValues { it.size >= 5 }.keys
+                return DongFloorAreaIndex(map, hoMap, covered)
             }
         }
     }
 
     private const val RENT_CONVERSION_MULTIPLIER = 220L
+    private const val RELIST_SUPPRESSION_DAYS = 60L
+    private const val MAX_SYNC_GAP_SLACK_DAYS = 14L
+    private const val CLOSING_WAVE_DAYS = 10L
     private const val MIN_MATCH_SCORE = 55
     private const val REVERSE_BADGE_MIN_SCORE = 65
     private const val ALTERNATIVE_SCORE_WINDOW = 14

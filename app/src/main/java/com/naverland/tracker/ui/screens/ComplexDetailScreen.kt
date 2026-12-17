@@ -1041,9 +1041,13 @@ private fun CurrentListingsTab(
             }
         } else {
             items(units, key = { "${it.status}_${it.unitId}" }) { unit ->
+                val candidateDeal = if (unit.isRemoved) inferredDealsByUnitId[unit.unitId] else null
+                val matchedDeal = candidateDeal?.takeIf {
+                    it.statusDate.isBlank() || it.statusDate == unit.representative.date
+                }
                 ListingUnitCard(
                     unit = unit,
-                    inferredDeal = if (unit.isRemoved) inferredDealsByUnitId[unit.unitId] else null,
+                    inferredDeal = matchedDeal,
                     onClick = { onUnitClick(unit) }
                 )
             }

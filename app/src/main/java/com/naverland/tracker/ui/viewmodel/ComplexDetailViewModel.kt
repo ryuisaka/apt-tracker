@@ -358,18 +358,24 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
 
     /** 실거래 내역과 DB 매물 스냅샷 이력을 교차 대조한 추정 매칭 결과 */
     val realTxMatchingReport: StateFlow<RealTxListingMatcher.MatchingReport> = combine(
-        allRealTransactions,
-        removedArticlesHistory,
-        latestSnapshotArticles,
-        pyeongList,
-        allOfficialPrices
-    ) { txs, removed, latest, pyeongs, officialPrices ->
+        combine(
+            allRealTransactions,
+            removedArticlesHistory,
+            latestSnapshotArticles
+        ) { txs, removed, latest -> Triple(txs, removed, latest) },
+        combine(
+            pyeongList,
+            allOfficialPrices,
+            availableDates
+        ) { pyeongs, officialPrices, dates -> Triple(pyeongs, officialPrices, dates) }
+    ) { (txs, removed, latest), (pyeongs, officialPrices, dates) ->
         RealTxListingMatcher.matchAll(
             transactions = txs,
             removedArticles = removed,
             latestArticles = latest,
             pyeongs = pyeongs,
-            officialPrices = officialPrices
+            officialPrices = officialPrices,
+            snapshotDates = dates
         )
     }
         .flowOn(Dispatchers.Default)

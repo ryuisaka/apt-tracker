@@ -155,14 +155,27 @@ interface ComplexDao {
         sinceDate: String
     ): List<ArticleSnapshotEntity>
 
-    /** 실거래 ↔ 과거 매물 추론용: 이 단지의 누적 노출 종료(REMOVED) 매물 이력 조회 */
+    /**
+     * 실거래 ↔ 과거 매물 추론용: 이 단지의 누적 노출 종료(REMOVED) 매물 및
+     * 최종 종료된 세대에서 직전에 먼저 내려간 중개사 광고(AD_WITHDRAWN) 이력 조회
+     */
     @Query(
         """
         SELECT * FROM article_snapshots
         WHERE complexNo = :complexNo
-          AND changeStatus = 'REMOVED'
+          AND (
+            changeStatus = 'REMOVED'
+            OR (
+              changeStatus = 'AD_WITHDRAWN'
+              AND unitId != ''
+              AND unitId IN (
+                SELECT DISTINCT unitId FROM article_snapshots
+                WHERE complexNo = :complexNo AND changeStatus = 'REMOVED'
+              )
+            )
+          )
         ORDER BY date DESC
-        LIMIT 3000
+        LIMIT 5000
         """
     )
     fun observeRemovedArticles(complexNo: String): Flow<List<ArticleSnapshotEntity>>
