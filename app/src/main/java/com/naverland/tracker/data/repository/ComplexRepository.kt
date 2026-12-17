@@ -8,6 +8,8 @@ import com.naverland.tracker.data.backup.DatabaseBackupManager
 import com.naverland.tracker.data.local.SyncPreferences
 import com.naverland.tracker.data.local.dao.ComplexDao
 import com.naverland.tracker.data.local.entity.ArticleSnapshotEntity
+import com.naverland.tracker.data.local.entity.ComparisonComplexCacheEntity
+import com.naverland.tracker.data.local.entity.ComparisonStateEntity
 import com.naverland.tracker.data.local.entity.ComplexEntity
 import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
@@ -23,6 +25,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -53,6 +58,10 @@ class ComplexRepository(
     // 기록을 통째로 읽거나 바꾸는 백업·복원도 같은 잠금 아래에서 합니다.
     private val syncMutex = Mutex()
 
+    /** 백업 복원 등으로 DB 전체 기록이 교체될 때마다 증가하는 버전 신호 */
+    private val _recordsVersion = MutableStateFlow(0L)
+    val recordsVersion: StateFlow<Long> = _recordsVersion.asStateFlow()
+
     fun observeAllComplexes(): Flow<List<ComplexEntity>> = complexDao.observeAllComplexes()
 
     fun observeComplex(complexNo: String): Flow<ComplexEntity?> = complexDao.observeComplex(complexNo)
@@ -65,6 +74,9 @@ class ComplexRepository(
 
     fun observeLatestArticles(complexNo: String): Flow<List<ArticleSnapshotEntity>> =
         complexDao.observeLatestArticles(complexNo)
+
+    fun observeRemovedArticles(complexNo: String): Flow<List<ArticleSnapshotEntity>> =
+        complexDao.observeRemovedArticles(complexNo)
 
     fun observeAvailableArticleDates(complexNo: String): Flow<List<String>> =
         complexDao.observeAvailableArticleDates(complexNo)
@@ -79,6 +91,99 @@ class ComplexRepository(
         complexDao.observeOfficialPrices(complexNo)
 
     fun observeSyncLogs(): Flow<List<SyncLogEntity>> = complexDao.observeSyncLogs()
+
+    // --- 단지 비교 상태 · 미등록 비교 단지 캐시 (DB 영구 저장 및 백업·복원 연동) ---
+
+    data class DecodedComparisonCache(
+        val complexNo: String,
+        val overview: RemoteComplexOverview?,
+        val snapshots: List<DailySnapshotEntity>,
+        val transactions: List<RealTransactionEntity>,
+        val cachedDate: String,
+        val updatedAt: Long
+    )
+
+    fun observeComparisonState(): Flow<ComparisonStateEntity?> =
+        complexDao.observeComparisonState()
+
+    suspend fun getComparisonState(): ComparisonStateEntity? = withContext(Dispatchers.IO) {
+        complexDao.getComparisonState()
+    }
+
+    fun observeDecodedComparisonCaches(): Flow<Map<String, DecodedComparisonCache>> =
+        complexDao.observeAllComparisonCaches().map { rows ->
+            rows.mapNotNull { decodeComparisonCache(it) }.associateBy { it.complexNo }
+        }
+
+    private fun decodeComparisonCache(entity: ComparisonComplexCacheEntity): DecodedComparisonCache? {
+        return try {
+            val overview = if (entity.overviewJson.isNotBlank()) {
+                gson.fromJson(entity.overviewJson, RemoteComplexOverview::class.java)
+            } else null
+            val snapType = object : TypeToken<List<DailySnapshotEntity>>() {}.type
+            val snaps: List<DailySnapshotEntity> = if (entity.snapshotsJson.isNotBlank()) {
+                gson.fromJson<List<DailySnapshotEntity>>(entity.snapshotsJson, snapType) ?: emptyList()
+            } else emptyList()
+            val txType = object : TypeToken<List<RealTransactionEntity>>() {}.type
+            val txs: List<RealTransactionEntity> = if (entity.transactionsJson.isNotBlank()) {
+                gson.fromJson<List<RealTransactionEntity>>(entity.transactionsJson, txType) ?: emptyList()
+            } else emptyList()
+
+            DecodedComparisonCache(
+                complexNo = entity.complexNo,
+                overview = overview,
+                snapshots = snaps,
+                transactions = txs,
+                cachedDate = entity.cachedDate,
+                updatedAt = entity.updatedAt
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun saveComparisonState(
+        state: ComparisonStateEntity,
+        activeUnregisteredComplexNos: Set<String>
+    ) = withContext(Dispatchers.IO) {
+        complexDao.upsertComparisonState(state)
+        if (activeUnregisteredComplexNos.isEmpty()) {
+            complexDao.deleteAllComparisonCaches()
+        } else {
+            complexDao.pruneComparisonCachesExcept(activeUnregisteredComplexNos.toList())
+        }
+        refreshAutoBackupIfIdle()
+    }
+
+    suspend fun saveComparisonComplexCache(
+        complexNo: String,
+        overview: RemoteComplexOverview,
+        snapshots: List<DailySnapshotEntity>,
+        transactions: List<RealTransactionEntity>,
+        cachedDate: String
+    ) = withContext(Dispatchers.IO) {
+        complexDao.upsertComparisonCache(
+            ComparisonComplexCacheEntity(
+                complexNo = complexNo,
+                overviewJson = gson.toJson(overview),
+                snapshotsJson = gson.toJson(snapshots),
+                transactionsJson = gson.toJson(transactions),
+                cachedDate = cachedDate,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        refreshAutoBackupIfIdle()
+    }
+
+    private suspend fun refreshAutoBackupIfIdle() {
+        if (syncMutex.tryLock()) {
+            try {
+                backupManager.refreshAutoBackupCopy()
+            } finally {
+                syncMutex.unlock()
+            }
+        }
+    }
 
     fun parsePyeongList(pyeongListJson: String): List<ComplexPyeongInfo> {
         return try {
@@ -634,10 +739,13 @@ class ComplexRepository(
             try {
                 // 지난 실행에서 복원하려다 만 임시 파일이 있으면 치웁니다.
                 backupManager.discardStaged()
+                val existingComparison = complexDao.getComparisonState()
+                val compareSlotCount = if (!existingComparison?.slotsJson.isNullOrBlank()) 1 else 0
                 val action = BackupFormat.startupAction(
                     restoreChecked = backupManager.isAutoRestoreChecked,
                     complexCount = complexDao.countComplexes(),
-                    copyExists = backupManager.hasAutoBackupCopy
+                    copyExists = backupManager.hasAutoBackupCopy,
+                    compareSlotCount = compareSlotCount
                 )
                 when (action) {
                     BackupFormat.StartupAction.RESTORE -> {
@@ -649,6 +757,21 @@ class ComplexRepository(
                     }
                     BackupFormat.StartupAction.MAKE_COPY -> backupManager.refreshAutoBackupCopy()
                     BackupFormat.StartupAction.NOTHING -> Unit
+                }
+                // 이전 버전(v6)이 SharedPreferences 에만 저장해 두었던 비교 슬롯이 있으면 DB로 이관합니다.
+                val legacySlotsJson = syncPreferences.savedComparisonSlotsJson
+                if (legacySlotsJson.isNotBlank()) {
+                    if (complexDao.getComparisonState() == null) {
+                        complexDao.upsertComparisonState(
+                            ComparisonStateEntity(
+                                slotsJson = legacySlotsJson,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        _recordsVersion.value += 1L
+                        backupManager.refreshAutoBackupCopy()
+                    }
+                    syncPreferences.savedComparisonSlotsJson = ""
                 }
                 // 복원에 실패했을 때는 표시하지 않아, 기록이 비어 있는 동안 다음 실행에서 다시 시도합니다.
                 backupManager.isAutoRestoreChecked = true
@@ -665,6 +788,9 @@ class ComplexRepository(
         syncPreferences.lastFullSyncSucceededAt = 0L
         // 기록을 복원했으면 예시 단지를 새로 넣을 이유가 없습니다.
         syncPreferences.isDefaultComplexHandled = true
+        // 복원된 DB 의 단지 비교 상태가 그대로 쓰이도록 예전 SharedPreferences 값은 비웁니다.
+        syncPreferences.savedComparisonSlotsJson = ""
+        _recordsVersion.value += 1L
     }
 
     companion object {

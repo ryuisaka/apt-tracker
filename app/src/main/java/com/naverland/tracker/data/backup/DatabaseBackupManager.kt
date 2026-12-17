@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -321,17 +322,33 @@ class DatabaseBackupManager(
             target.insertOfficialPrices(source.getOfficialPrices(complexNo))
         }
         target.insertSyncLogs(source.getAllSyncLogs())
+        source.getComparisonState()?.let { target.upsertComparisonState(it) }
+        val comparisonCaches = source.getAllComparisonCaches()
+        if (comparisonCaches.isNotEmpty()) {
+            target.upsertComparisonCaches(comparisonCaches)
+        }
     }
 
     private suspend fun summarize(dao: ComplexDao): BackupSummary {
         val complexes = dao.getAllComplexes()
+        val compareCount = countComparisonSlots(dao.getComparisonState()?.slotsJson)
         return BackupSummary(
             complexCount = complexes.size,
             complexNames = complexes.map { it.complexName },
             snapshotDays = dao.countSnapshotDays(),
             firstDate = dao.getFirstSnapshotDate(),
-            lastDate = dao.getLastSnapshotDate()
+            lastDate = dao.getLastSnapshotDate(),
+            compareSlotCount = compareCount
         )
+    }
+
+    private fun countComparisonSlots(slotsJson: String?): Int {
+        if (slotsJson.isNullOrBlank()) return 0
+        return try {
+            JSONArray(slotsJson).length()
+        } catch (_: Exception) {
+            0
+        }
     }
 
     /**
@@ -414,6 +431,8 @@ class DatabaseBackupManager(
             "이 앱의 백업 파일이 아니거나 손상된 파일입니다."
 
         private val SQLITE_SIDECAR_SUFFIXES = listOf("-wal", "-shm", "-journal")
+        // v4(최초 복원 가능 스키마)부터 공통으로 존재하는 기본 테이블만 검사합니다.
+        // v7에서 추가된 comparison_state, comparison_complex_cache 등은 readStaged 의 마이그레이션에서 생성됩니다.
         private val REQUIRED_TABLES = setOf(
             "complexes",
             "daily_snapshots",

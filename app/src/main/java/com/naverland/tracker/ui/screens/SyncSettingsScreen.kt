@@ -479,8 +479,8 @@ private fun BackupCard(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "관심 단지와 그동안 쌓인 기록 전체를 파일 하나로 저장합니다. " +
-                    "저장 위치로 Google Drive를 고르면 드라이브에 올라갑니다. 알림·동기화·단지 비교 설정은 담기지 않습니다.",
+                text = "관심 단지와 누적 기록은 물론, 단지 비교 화면에 추가한 단지·평형·시세 데이터까지 파일 하나로 저장합니다. " +
+                    "저장 위치로 Google Drive를 고르면 드라이브에 올라갑니다. (알림·자동 동기화 시각 설정은 제외)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -595,7 +595,7 @@ private fun RestoreConfirmDialog(
                     }
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "복원하면 지금 앱에 있는 관심 단지와 기록은 모두 지워지고 백업의 내용으로 바뀝니다. " +
+                    text = "복원하면 지금 앱에 있는 관심 단지·기록·단지 비교 구성은 모두 지워지고 백업의 내용으로 바뀝니다. " +
                         "되돌릴 수 없습니다.",
                     style = MaterialTheme.typography.bodySmall
                 )

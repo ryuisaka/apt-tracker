@@ -4,7 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.filled.FileDownload
@@ -100,6 +102,8 @@ import com.naverland.tracker.ui.viewmodel.ComplexDetailViewModel
 import com.naverland.tracker.util.DetailFilterMatcher
 import com.naverland.tracker.util.NaverLandUrlParser
 import com.naverland.tracker.util.PriceParser
+import com.naverland.tracker.util.RealTransactionSummary
+import com.naverland.tracker.util.RealTxListingMatcher
 import com.naverland.tracker.util.TradeStats
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -136,6 +140,8 @@ fun ComplexDetailScreen(
     val filteredUnits by viewModel.filteredUnits.collectAsState()
     val changeSummary by viewModel.articleChangeSummary.collectAsState()
     val realTransactions by viewModel.realTransactions.collectAsState()
+    val realTradeCounts by viewModel.realTradeCounts.collectAsState()
+    val realTxMatchingReport by viewModel.realTxMatchingReport.collectAsState()
     val officialPrices by viewModel.officialPrices.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val statusToast by viewModel.statusToast.collectAsState()
@@ -327,6 +333,7 @@ fun ComplexDetailScreen(
                     onSelectDate = { viewModel.selectDate(it) },
                     onUnitClick = { viewModel.showUnitHistory(it) },
                     units = filteredUnits,
+                    inferredDealsByUnitId = realTxMatchingReport.byUnitId,
                     changeSummary = changeSummary,
                     selectedTradeType = selectedTradeType,
                     selectedChangeFilter = selectedChangeFilter,
@@ -343,6 +350,8 @@ fun ComplexDetailScreen(
 
                 2 -> RealTransactionsTab(
                     transactions = realTransactions,
+                    tradeCounts = realTradeCounts,
+                    matchingByTxKey = realTxMatchingReport.byTxKey,
                     selectedTradeType = selectedRealTradeType,
                     hasSelectedAreas = selectedAreaNos.isNotEmpty(),
                     areaLabel = areaLabel,
@@ -350,6 +359,7 @@ fun ComplexDetailScreen(
                     buildingLabel = buildingLabel,
                     onSelectTradeType = { viewModel.selectRealTradeType(it) },
                     onResetFilters = { viewModel.resetFilters() },
+                    onOpenMatchedUnitHistory = { viewModel.showUnitHistory(it) },
                     referenceReport = referenceReportLine(complex, "실거래가"),
                     isRefreshing = isRefreshing,
                     onRefetchReference = { viewModel.refreshCurrentComplexNow(forceReference = true) }
@@ -770,6 +780,7 @@ private fun CurrentListingsTab(
     onSelectDate: (String?) -> Unit,
     onUnitClick: (ListingUnit) -> Unit,
     units: List<ListingUnit>,
+    inferredDealsByUnitId: Map<String, RealTxListingMatcher.InferredUnitDeal>,
     changeSummary: Map<String, Int>,
     selectedTradeType: String,
     selectedChangeFilter: String,
@@ -1030,7 +1041,11 @@ private fun CurrentListingsTab(
             }
         } else {
             items(units, key = { "${it.status}_${it.unitId}" }) { unit ->
-                ListingUnitCard(unit = unit, onClick = { onUnitClick(unit) })
+                ListingUnitCard(
+                    unit = unit,
+                    inferredDeal = if (unit.isRemoved) inferredDealsByUnitId[unit.unitId] else null,
+                    onClick = { onUnitClick(unit) }
+                )
             }
         }
     }
@@ -1068,7 +1083,11 @@ private fun SnapshotStatColumn(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ListingUnitCard(unit: ListingUnit, onClick: () -> Unit) {
+private fun ListingUnitCard(
+    unit: ListingUnit,
+    inferredDeal: RealTxListingMatcher.InferredUnitDeal? = null,
+    onClick: () -> Unit
+) {
     // 카드 본문은 세대의 대표 광고(최저 호가) 기준으로 표시
     val article = unit.representative
     val statusArticle = unit.statusArticle
@@ -1134,6 +1153,38 @@ private fun ListingUnitCard(unit: ListingUnit, onClick: () -> Unit) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            if (inferredDeal != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                val tx = inferredDeal.transaction
+                val gapText = when {
+                    inferredDeal.priceDiffFromAskManwon == 0L -> "호가 동일"
+                    inferredDeal.priceDiffFromAskManwon < 0L -> {
+                        val absDiff = kotlin.math.abs(inferredDeal.priceDiffFromAskManwon)
+                        val fmt = if (inferredDeal.isRentDiff) "${absDiff}만" else PriceParser.formatManwon(absDiff)
+                        "▼ $fmt"
+                    }
+                    else -> {
+                        val absDiff = kotlin.math.abs(inferredDeal.priceDiffFromAskManwon)
+                        val fmt = if (inferredDeal.isRentDiff) "${absDiff}만" else PriceParser.formatManwon(absDiff)
+                        "▲ $fmt"
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = tradeColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, tradeColor.copy(alpha = 0.30f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "실거래 ${inferredDeal.confidence.label} · ${tx.formattedPrice} (${tx.formattedDate} 계약 · $gapText)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tradeColor,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
 
             if (unit.isRelisted && statusArticle.previousArticleNo.isNotBlank()) {
@@ -1447,6 +1498,8 @@ private fun DailyTrendsTab(snapshots: List<DailySnapshotEntity>) {
 @Composable
 private fun RealTransactionsTab(
     transactions: List<RealTransactionEntity>,
+    tradeCounts: Map<String, Int>,
+    matchingByTxKey: Map<String, RealTxListingMatcher.RealTxMatchResult>,
     selectedTradeType: String,
     hasSelectedAreas: Boolean,
     areaLabel: String,
@@ -1454,14 +1507,19 @@ private fun RealTransactionsTab(
     buildingLabel: String,
     onSelectTradeType: (String) -> Unit,
     onResetFilters: () -> Unit,
+    onOpenMatchedUnitHistory: (ListingUnit) -> Unit,
     referenceReport: String,
     isRefreshing: Boolean,
     onRefetchReference: () -> Unit
 ) {
-    val deals = transactions.filter { it.tradeTypeCode == "A1" && it.dealPriceManwon > 0 }
-    val maxDealPrice = deals.maxOfOrNull { it.dealPriceManwon } ?: 0L
-    val latestDealPrice = deals.firstOrNull()?.dealPriceManwon ?: 0L
-    val latestDate = transactions.firstOrNull()?.formattedDate ?: "-"
+    val summary = remember(transactions, selectedTradeType) {
+        RealTransactionSummary.summarize(transactions, selectedTradeType)
+    }
+    val latestAccent = when (summary.effectiveTradeTypeCode) {
+        "B1" -> LeaseTeal
+        "B2" -> RentOrange
+        else -> DealBlue
+    }
     // 실거래 기록에 동 정보가 없으면 동을 골라도 걸러지지 않으므로, 제목에 그 동의 요약인 것처럼 쓰지 않습니다.
     val buildingApplied = hasSelectedBuildings && transactions.any { it.buildingName.isNotBlank() }
     val scopeLabel = when {
@@ -1502,7 +1560,7 @@ private fun RealTransactionsTab(
                         Text(
                             text = "총 ${transactions.size}건 등록",
                             style = MaterialTheme.typography.labelSmall,
-                            color = DealBlue,
+                            color = latestAccent,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1523,16 +1581,18 @@ private fun RealTransactionsTab(
                         Surface(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp),
-                            color = PriceDownBlue.copy(alpha = 0.12f)
+                            color = latestAccent.copy(alpha = 0.12f)
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
-                                Text("최근 거래가", style = MaterialTheme.typography.labelSmall, color = DealBlue)
+                                Text(summary.latestLabel, style = MaterialTheme.typography.labelSmall, color = latestAccent)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = if (latestDealPrice > 0) PriceParser.formatManwon(latestDealPrice) else "-",
+                                    text = summary.latestPriceText,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = DealBlue
+                                    color = latestAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1543,13 +1603,15 @@ private fun RealTransactionsTab(
                             color = PriceUpRed.copy(alpha = 0.12f)
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
-                                Text("최고 실거래가", style = MaterialTheme.typography.labelSmall, color = PriceUpRed)
+                                Text(summary.maxLabel, style = MaterialTheme.typography.labelSmall, color = PriceUpRed)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = if (maxDealPrice > 0) PriceParser.formatManwon(maxDealPrice) else "-",
+                                    text = summary.maxPriceText,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = PriceUpRed
+                                    color = PriceUpRed,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1563,10 +1625,11 @@ private fun RealTransactionsTab(
                                 Text("최근 계약일", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = latestDate,
+                                    text = summary.latestDateText,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -1577,6 +1640,11 @@ private fun RealTransactionsTab(
 
         // 2. 실거래 전용 거래유형 필터 칩
         item {
+            val totalInScope = tradeCounts["ALL"] ?: transactions.size
+            val dealCnt = tradeCounts["A1"] ?: 0
+            val leaseCnt = tradeCounts["B1"] ?: 0
+            val rentCnt = tradeCounts["B2"] ?: 0
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1584,10 +1652,10 @@ private fun RealTransactionsTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    "ALL" to "전체 거래유형 (${transactions.size}건)",
-                    "A1" to "매매 실거래",
-                    "B1" to "전세 실거래",
-                    "B2" to "월세 실거래"
+                    "ALL" to "전체 거래유형 (${totalInScope}건)",
+                    "A1" to if (dealCnt > 0) "매매 실거래 ($dealCnt)" else "매매 실거래",
+                    "B1" to if (leaseCnt > 0) "전세 실거래 ($leaseCnt)" else "전세 실거래",
+                    "B2" to if (rentCnt > 0) "월세 실거래 ($rentCnt)" else "월세 실거래"
                 ).forEach { (code, label) ->
                     FilterChip(
                         selected = selectedTradeType == code,
@@ -1641,73 +1709,185 @@ private fun RealTransactionsTab(
                     "B1" -> LeaseTeal
                     else -> RentOrange
                 }
+                val matchResult = matchingByTxKey[RealTxListingMatcher.transactionKey(tx)]
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(14.dp)
                     ) {
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = accent.copy(alpha = 0.12f)
-                                ) {
-                                    Text(
-                                        text = tx.tradeTypeName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = accent,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                if (tx.buildingName.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Surface(
                                         shape = RoundedCornerShape(4.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant
+                                        color = accent.copy(alpha = 0.12f)
                                     ) {
                                         Text(
-                                            text = tx.buildingName,
+                                            text = tx.tradeTypeName,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            color = accent,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
+                                    if (tx.buildingName.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                        ) {
+                                            Text(
+                                                text = tx.buildingName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = "${tx.areaName} · ${tx.floor}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "${tx.areaName} · ${tx.floor}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold
+                                    // 거래 방식(중개거래·직거래 등)은 값이 있을 때만 덧붙입니다.
+                                    text = if (tx.tradeTypeDetail.isNotBlank()) {
+                                        "계약일: ${tx.formattedDate} (${tx.tradeTypeDetail})"
+                                    } else {
+                                        "계약일: ${tx.formattedDate}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
+
                             Text(
-                                // 거래 방식(중개거래·직거래 등)은 값이 있을 때만 덧붙입니다.
-                                text = if (tx.tradeTypeDetail.isNotBlank()) {
-                                    "계약일: ${tx.formattedDate} (${tx.tradeTypeDetail})"
-                                } else {
-                                    "계약일: ${tx.formattedDate}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = tx.formattedPrice,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = accent
                             )
                         }
 
+                        if (matchResult != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            InferredMatchedListingBanner(
+                                matchResult = matchResult,
+                                accent = accent,
+                                onSelectCandidate = onOpenMatchedUnitHistory
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InferredMatchedListingBanner(
+    matchResult: RealTxListingMatcher.RealTxMatchResult,
+    accent: Color,
+    onSelectCandidate: (ListingUnit) -> Unit
+) {
+    val primary = matchResult.primary
+    val badgeColor = when (primary.confidence) {
+        RealTxListingMatcher.MatchConfidence.HIGH -> accent
+        RealTxListingMatcher.MatchConfidence.MEDIUM -> RelistOrange
+        RealTxListingMatcher.MatchConfidence.LOW -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = badgeColor.copy(alpha = 0.09f),
+            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.25f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onSelectCandidate(primary.unit) }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = badgeColor.copy(alpha = 0.18f)
+                    ) {
                         Text(
-                            text = tx.formattedPrice,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = accent
+                            text = "매물 ${primary.confidence.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${primary.describeUnit()} · ${primary.describeStatusAndAsk()} (${primary.describePriceGap()})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = "이력 보기",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = badgeColor,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (matchResult.alternatives.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "다른 후보:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                matchResult.alternatives.forEach { alt ->
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.clickable { onSelectCandidate(alt.unit) }
+                    ) {
+                        Text(
+                            text = "${alt.describeUnit()} · ${alt.describeStatusAndAsk()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }

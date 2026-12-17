@@ -24,7 +24,7 @@ class BackupFormatTest {
     }
 
     private fun inspect(header: ByteArray) =
-        BackupFormat.inspectHeader(header, oldestVersion = 4, currentVersion = 6)
+        BackupFormat.inspectHeader(header, oldestVersion = 4, currentVersion = 7)
 
     @Test
     fun `gzip 은 앞의 두 바이트로 알아본다`() {
@@ -36,6 +36,7 @@ class BackupFormatTest {
 
     @Test
     fun `현재 버전과 마이그레이션할 수 있는 예전 버전은 복원할 수 있다`() {
+        assertEquals(HeaderVerdict.Restorable(7), inspect(sqliteHeader(7)))
         assertEquals(HeaderVerdict.Restorable(6), inspect(sqliteHeader(6)))
         assertEquals(HeaderVerdict.Restorable(5), inspect(sqliteHeader(5)))
         assertEquals(HeaderVerdict.Restorable(4), inspect(sqliteHeader(4)))
@@ -49,7 +50,7 @@ class BackupFormatTest {
 
     @Test
     fun `더 새 버전의 앱에서 만든 백업은 받지 않는다`() {
-        assertEquals(HeaderVerdict.TooNew(7), inspect(sqliteHeader(7)))
+        assertEquals(HeaderVerdict.TooNew(8), inspect(sqliteHeader(8)))
         // 256 이상의 버전도 바르게 읽는다(여러 바이트)
         assertEquals(HeaderVerdict.TooNew(300), inspect(sqliteHeader(300)))
     }
@@ -140,5 +141,34 @@ class BackupFormatTest {
         assertEquals("관심 단지 없음", empty.describe())
         assertEquals("", empty.describePeriod())
         assertEquals("", empty.describeNames())
+
+        val withCompare = summary.copy(compareSlotCount = 3)
+        assertEquals("단지 5개 · 기록 120일 · 단지비교 3개", withCompare.describeCounts())
+        assertEquals("단지 5개 · 기록 120일 · 단지비교 3개 (2026-08-01 ~ 2026-11-27)", withCompare.describe())
+
+        val compareOnly = BackupSummary(0, emptyList(), 0, null, null, compareSlotCount = 2)
+        assertEquals("관심 단지 없음 · 단지비교 2개", compareOnly.describe())
+    }
+
+    @Test
+    fun `관심 단지가 없어도 단지 비교 기록이 있으면 사본으로 덮어쓰지 않고 사본이 없으면 만든다`() {
+        assertEquals(
+            StartupAction.NOTHING,
+            BackupFormat.startupAction(
+                restoreChecked = false,
+                complexCount = 0,
+                copyExists = true,
+                compareSlotCount = 2
+            )
+        )
+        assertEquals(
+            StartupAction.MAKE_COPY,
+            BackupFormat.startupAction(
+                restoreChecked = false,
+                complexCount = 0,
+                copyExists = false,
+                compareSlotCount = 2
+            )
+        )
     }
 }

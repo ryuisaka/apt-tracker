@@ -8,6 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.naverland.tracker.data.local.dao.ComplexDao
 import com.naverland.tracker.data.local.entity.ArticleSnapshotEntity
+import com.naverland.tracker.data.local.entity.ComparisonComplexCacheEntity
+import com.naverland.tracker.data.local.entity.ComparisonStateEntity
 import com.naverland.tracker.data.local.entity.ComplexEntity
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.local.entity.OfficialPriceEntity
@@ -21,7 +23,9 @@ import com.naverland.tracker.data.local.entity.SyncLogEntity
         ArticleSnapshotEntity::class,
         RealTransactionEntity::class,
         OfficialPriceEntity::class,
-        SyncLogEntity::class
+        SyncLogEntity::class,
+        ComparisonStateEntity::class,
+        ComparisonComplexCacheEntity::class
     ],
     version = AppDatabase.SCHEMA_VERSION,
     exportSchema = true
@@ -60,10 +64,43 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v7: 백업·복원 시 단지 비교 슬롯·필터 설정과 미등록 비교 단지 캐시도 그대로 복구되도록
+         * comparison_state 및 comparison_complex_cache 테이블 추가.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `comparison_state` (" +
+                        "`id` INTEGER NOT NULL, " +
+                        "`slotsJson` TEXT NOT NULL, " +
+                        "`tradeTypeCode` TEXT NOT NULL, " +
+                        "`periodPresetName` TEXT NOT NULL, " +
+                        "`customStartDate` TEXT NOT NULL, " +
+                        "`customEndDate` TEXT NOT NULL, " +
+                        "`quickPresetAsBundle` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`)" +
+                        ")"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `comparison_complex_cache` (" +
+                        "`complexNo` TEXT NOT NULL, " +
+                        "`overviewJson` TEXT NOT NULL, " +
+                        "`snapshotsJson` TEXT NOT NULL, " +
+                        "`transactionsJson` TEXT NOT NULL, " +
+                        "`cachedDate` TEXT NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`complexNo`)" +
+                        ")"
+                )
+            }
+        }
+
         const val DATABASE_NAME = "naver_land_tracker.db"
 
         /** 현재 스키마 버전. 올릴 때는 Migration 을 함께 추가합니다. */
-        const val SCHEMA_VERSION = 6
+        const val SCHEMA_VERSION = 7
 
         /** 이보다 오래된 버전의 파일은 이력을 버리고 새로 만들기 때문에 백업으로도 받지 않습니다. */
         const val OLDEST_MIGRATABLE_VERSION = 4
@@ -89,7 +126,7 @@ abstract class AppDatabase : RoomDatabase() {
                 // v4 부터는 누적 이력을 보존해야 하므로, 스키마를 바꿀 때는 반드시
                 // Migration 을 작성해 addMigrations(...) 로 등록하세요. (없으면 실행 시 예외 발생)
                 .fallbackToDestructiveMigrationFrom(1, 2, 3)
-                .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
         }
     }

@@ -6,6 +6,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import com.naverland.tracker.data.local.entity.ArticleSnapshotEntity
+import com.naverland.tracker.data.local.entity.ComparisonComplexCacheEntity
+import com.naverland.tracker.data.local.entity.ComparisonStateEntity
 import com.naverland.tracker.data.local.entity.ComplexEntity
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.local.entity.OfficialPriceEntity
@@ -152,6 +154,18 @@ interface ComplexDao {
         targetDate: String,
         sinceDate: String
     ): List<ArticleSnapshotEntity>
+
+    /** 실거래 ↔ 과거 매물 추론용: 이 단지의 누적 노출 종료(REMOVED) 매물 이력 조회 */
+    @Query(
+        """
+        SELECT * FROM article_snapshots
+        WHERE complexNo = :complexNo
+          AND changeStatus = 'REMOVED'
+        ORDER BY date DESC
+        LIMIT 3000
+        """
+    )
+    fun observeRemovedArticles(complexNo: String): Flow<List<ArticleSnapshotEntity>>
 
     @Query(
         """
@@ -313,6 +327,40 @@ interface ComplexDao {
         deleteComplex(complexNo)
     }
 
+    // --- 단지 비교 상태 · 비교 전용 단지 캐시 (백업·복원 대상) ---
+    @Query("SELECT * FROM comparison_state WHERE id = 1 LIMIT 1")
+    fun observeComparisonState(): Flow<ComparisonStateEntity?>
+
+    @Query("SELECT * FROM comparison_state WHERE id = 1 LIMIT 1")
+    suspend fun getComparisonState(): ComparisonStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertComparisonState(state: ComparisonStateEntity)
+
+    @Query("DELETE FROM comparison_state")
+    suspend fun deleteAllComparisonState()
+
+    @Query("SELECT * FROM comparison_complex_cache")
+    fun observeAllComparisonCaches(): Flow<List<ComparisonComplexCacheEntity>>
+
+    @Query("SELECT * FROM comparison_complex_cache")
+    suspend fun getAllComparisonCaches(): List<ComparisonComplexCacheEntity>
+
+    @Query("SELECT * FROM comparison_complex_cache WHERE complexNo = :complexNo LIMIT 1")
+    suspend fun getComparisonCache(complexNo: String): ComparisonComplexCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertComparisonCache(cache: ComparisonComplexCacheEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertComparisonCaches(caches: List<ComparisonComplexCacheEntity>)
+
+    @Query("DELETE FROM comparison_complex_cache WHERE complexNo NOT IN (:activeComplexNos)")
+    suspend fun pruneComparisonCachesExcept(activeComplexNos: List<String>)
+
+    @Query("DELETE FROM comparison_complex_cache")
+    suspend fun deleteAllComparisonCaches()
+
     // --- 백업 · 복원 ---
     @Query("SELECT COUNT(*) FROM complexes")
     suspend fun countComplexes(): Int
@@ -364,6 +412,8 @@ interface ComplexDao {
         deleteAllRealTransactions()
         deleteAllOfficialPrices()
         deleteAllSyncLogs()
+        deleteAllComparisonCaches()
+        deleteAllComparisonState()
         deleteAllComplexes()
     }
 }

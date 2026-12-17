@@ -15,6 +15,7 @@ import com.naverland.tracker.data.remote.ReferenceReport
 import android.net.Uri
 import com.naverland.tracker.util.DetailFilterMatcher
 import com.naverland.tracker.util.ListingUnit
+import com.naverland.tracker.util.RealTxListingMatcher
 import com.naverland.tracker.util.TradeStats
 import com.naverland.tracker.util.UnitHistoryPoint
 import java.io.IOException
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -128,15 +130,30 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // 가장 최근 수집일의 광고 기록 (과거 날짜 칩을 보고 있을 때도 실거래 추론이 최신 활성 상태를 알 수 있도록 분리)
+    private val latestSnapshotArticles: StateFlow<List<ArticleSnapshotEntity>> = _selectedComplexNo
+        .flatMapLatest { no ->
+            if (no.isBlank()) flowOf(emptyList()) else repository.observeLatestArticles(no)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // 누적 노출 종료(REMOVED) 광고 기록 (실거래 ↔ 과거 매물 추론용)
+    private val removedArticlesHistory: StateFlow<List<ArticleSnapshotEntity>> = _selectedComplexNo
+        .flatMapLatest { no ->
+            if (no.isBlank()) flowOf(emptyList()) else repository.observeRemovedArticles(no)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     // 선택한 날짜(없으면 최신)의 광고 기록
     private val allLatestArticles: StateFlow<List<ArticleSnapshotEntity>> = combine(
         _selectedComplexNo,
-        _selectedDate
-    ) { no, date -> no to date }
-        .flatMapLatest { (no, date) ->
+        _selectedDate,
+        latestSnapshotArticles
+    ) { no, date, latest -> Triple(no, date, latest) }
+        .flatMapLatest { (no, date, latest) ->
             when {
                 no.isBlank() -> flowOf(emptyList())
-                date == null -> repository.observeLatestArticles(no)
+                date == null -> flowOf(latest)
                 else -> repository.observeArticlesByDate(no, date)
             }
         }
@@ -302,14 +319,13 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    // 실거래가: 타입별 정확 매칭(동일 전용면적대 타 타입 혼입 방지) + 동 다중 필터 + 전용 거래유형 필터
-    val realTransactions: StateFlow<List<RealTransactionEntity>> = combine(
+    // 실거래가: 선택한 평형·동 조건에 맞는 전체 실거래 (거래유형 필터 적용 전)
+    private val realTransactionsInScope: StateFlow<List<RealTransactionEntity>> = combine(
         allRealTransactions,
         _selectedAreaNos,
         _selectedBuildings,
-        _selectedRealTradeType,
         pyeongList
-    ) { list, areaNos, buildings, realTradeType, pyeongs ->
+    ) { list, areaNos, buildings, pyeongs ->
         list.filter { tx ->
             val matchArea = DetailFilterMatcher.matchesArea(
                 selectedAreaNos = areaNos,
@@ -319,11 +335,45 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
                 itemExclusiveArea = tx.exclusiveArea
             )
             val matchBuilding = DetailFilterMatcher.matchesTransactionBuilding(buildings, tx.buildingName)
-            val matchTrade = realTradeType == "ALL" || tx.tradeTypeCode == realTradeType
-
-            matchArea && matchBuilding && matchTrade
+            matchArea && matchBuilding
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val realTradeCounts: StateFlow<Map<String, Int>> = realTransactionsInScope.map { list ->
+        mapOf(
+            "ALL" to list.size,
+            "A1" to list.count { it.tradeTypeCode == "A1" },
+            "B1" to list.count { it.tradeTypeCode == "B1" },
+            "B2" to list.count { it.tradeTypeCode == "B2" }
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    // 실거래가: 타입별 정확 매칭(동일 전용면적대 타 타입 혼입 방지) + 동 다중 필터 + 전용 거래유형 필터
+    val realTransactions: StateFlow<List<RealTransactionEntity>> = combine(
+        realTransactionsInScope,
+        _selectedRealTradeType
+    ) { list, realTradeType ->
+        if (realTradeType == "ALL") list else list.filter { it.tradeTypeCode == realTradeType }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 실거래 내역과 DB 매물 스냅샷 이력을 교차 대조한 추정 매칭 결과 */
+    val realTxMatchingReport: StateFlow<RealTxListingMatcher.MatchingReport> = combine(
+        allRealTransactions,
+        removedArticlesHistory,
+        latestSnapshotArticles,
+        pyeongList,
+        allOfficialPrices
+    ) { txs, removed, latest, pyeongs, officialPrices ->
+        RealTxListingMatcher.matchAll(
+            transactions = txs,
+            removedArticles = removed,
+            latestArticles = latest,
+            pyeongs = pyeongs,
+            officialPrices = officialPrices
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RealTxListingMatcher.MatchingReport())
 
     // 공시가격: 타입별 정확 매칭 + 동 다중 매칭(101동 등) + 연도별 필터
     val officialPrices: StateFlow<List<OfficialPriceEntity>> = combine(

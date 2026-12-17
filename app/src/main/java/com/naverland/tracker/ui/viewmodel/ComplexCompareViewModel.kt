@@ -6,12 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.naverland.tracker.NaverLandTrackerApp
+import com.naverland.tracker.data.local.entity.ComparisonStateEntity
 import com.naverland.tracker.data.local.entity.ComplexEntity
 import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.local.entity.RealTransactionEntity
 import com.naverland.tracker.data.remote.dto.RemoteComplexOverview
 import com.naverland.tracker.data.remote.dto.SearchComplexItem
+import com.naverland.tracker.data.repository.ComplexRepository
 import com.naverland.tracker.util.ComplexComparisonEngine
 import com.naverland.tracker.util.ComplexComparisonEngine.PeriodPreset
 import com.naverland.tracker.util.NaverLandUrlParser
@@ -72,7 +74,7 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
     val minBoundDate: LocalDate = LocalDate.now(SEOUL_ZONE).minusYears(5)
     val maxBoundDate: LocalDate = LocalDate.now(SEOUL_ZONE)
 
-    private val _slots = MutableStateFlow(loadSavedSlots())
+    private val _slots = MutableStateFlow<List<PersistedCompareSlot>>(emptyList())
     val rawSlots: StateFlow<List<PersistedCompareSlot>> = _slots.asStateFlow()
 
     // 거래유형: "A1"(매매), "B1"(전세)
@@ -112,8 +114,9 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
 
     private var searchJob: Job? = null
     private var initialSeedChecked = false
+    private val _isHydrated = MutableStateFlow(false)
 
-    // 미등록(Ad-hoc) 단지 메모리 캐시
+    // 미등록(Ad-hoc) 단지 런타임 상태 + DB 영구 캐시(백업·복원 대상)
     private data class AdHocCacheEntry(
         val overview: RemoteComplexOverview? = null,
         val todaySnapshots: List<DailySnapshotEntity> = emptyList(),
@@ -125,8 +128,43 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
 
     private val _adHocCache = MutableStateFlow<Map<String, AdHocCacheEntry>>(emptyMap())
 
+    private val dbCachesByNo: StateFlow<Map<String, ComplexRepository.DecodedComparisonCache>> =
+        repository.observeDecodedComparisonCaches()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    private val resolvedAdHocByNo: StateFlow<Map<String, AdHocCacheEntry>> = combine(
+        _adHocCache,
+        dbCachesByNo
+    ) { memMap, dbMap ->
+        val allKeys = memMap.keys + dbMap.keys
+        allKeys.associateWith { complexNo ->
+            val mem = memMap[complexNo]
+            val db = dbMap[complexNo]
+            val overview = mem?.overview ?: db?.overview
+            val snapshots = if (mem != null && mem.todaySnapshots.isNotEmpty()) {
+                mem.todaySnapshots
+            } else {
+                db?.snapshots.orEmpty()
+            }
+            val dbTxByArea = db?.transactions.orEmpty().groupBy { it.areaNo }
+            val mergedTxByArea = dbTxByArea + mem?.transactionsByAreaNo.orEmpty()
+            val loadingBase = mem?.loadingBase == true && overview == null
+            val loadingAreaNos = mem?.loadingAreaNos.orEmpty().filterNot { it in mergedTxByArea }.toSet()
+            val error = if (overview == null) mem?.error else null
+
+            AdHocCacheEntry(
+                overview = overview,
+                todaySnapshots = snapshots,
+                transactionsByAreaNo = mergedTxByArea,
+                loadingBase = loadingBase,
+                loadingAreaNos = loadingAreaNos,
+                error = error
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     val registeredComplexes: StateFlow<List<ComplexEntity>> = repository.observeAllComplexes()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     // 슬롯에 포함된 등록 단지들의 DB 실거래가·일별 스냅샷 실시간 구독
     private data class RegisteredComplexData(
@@ -167,10 +205,20 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     init {
-        // 저장된 비교 슬롯이 없을 때 등록된 관심 단지가 있으면 최대 2개까지 초기 슬롯으로 채워 둡니다.
+        // 앱 시작 시 및 백업 복원(recordsVersion 증가) 시 DB에 저장된 단지 비교 상태를 그대로 복원합니다.
         viewModelScope.launch {
-            registeredComplexes.collect { list ->
-                if (!initialSeedChecked && list.isNotEmpty()) {
+            repository.recordsVersion.collect {
+                hydrateFromDatabase()
+            }
+        }
+
+        // 저장된 비교 상태가 아예 없을 때(최초 실행 또는 비교 데이터가 없는 구버전 백업 복원 직후)만
+        // 등록된 관심 단지를 최대 2개까지 초기 슬롯으로 채워 둡니다.
+        viewModelScope.launch {
+            combine(_isHydrated, registeredComplexes) { hydrated, list ->
+                hydrated to list
+            }.collect { (hydrated, list) ->
+                if (hydrated && !initialSeedChecked && list.isNotEmpty()) {
                     initialSeedChecked = true
                     if (_slots.value.isEmpty()) {
                         val seeded = list.take(2).mapIndexed { idx, entity ->
@@ -191,11 +239,12 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
             }
         }
 
-        // 미등록 단지 슬롯이나 실거래가가 비어 있는 슬롯의 온디맨드 수집 자동 트리거
+        // 미등록 단지 슬롯의 온디맨드 수집 자동 트리거 (DB 캐시에 당일 데이터가 있으면 재요청 생략)
         viewModelScope.launch {
-            combine(_slots, registeredComplexes) { slots, regList ->
-                slots to regList.associateBy { it.complexNo }
-            }.collect { (slots, regByNo) ->
+            combine(_isHydrated, _slots, registeredComplexes, dbCachesByNo) { hydrated, slots, regList, _ ->
+                Triple(hydrated, slots, regList.associateBy { it.complexNo })
+            }.collect { (hydrated, slots, regByNo) ->
+                if (!hydrated) return@collect
                 slots.forEach { slot ->
                     val reg = regByNo[slot.complexNo]
                     if (reg == null) {
@@ -206,10 +255,66 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    private suspend fun hydrateFromDatabase() {
+        _adHocCache.value = emptyMap()
+        val saved = repository.getComparisonState()
+        if (saved != null) {
+            initialSeedChecked = true
+            _slots.value = parseSlotsJson(saved.slotsJson)
+            _tradeTypeCode.value = saved.tradeTypeCode.ifBlank { "A1" }
+            _quickPresetAsBundle.value = saved.quickPresetAsBundle
+
+            val preset = saved.periodPresetName
+                .takeIf { it.isNotBlank() }
+                ?.let { name -> PeriodPreset.values().find { it.name == name } }
+
+            if (preset != null) {
+                _selectedPreset.value = preset
+                val start = maxBoundDate.minusMonths(preset.months).coerceAtLeast(minBoundDate)
+                _dateRange.value = start to maxBoundDate
+            } else if (saved.customStartDate.isNotBlank() && saved.customEndDate.isNotBlank()) {
+                val parsedStart = runCatching { LocalDate.parse(saved.customStartDate) }.getOrNull()
+                val parsedEnd = runCatching { LocalDate.parse(saved.customEndDate) }.getOrNull()
+                if (parsedStart != null && parsedEnd != null) {
+                    val clampedStart = parsedStart.coerceIn(minBoundDate, maxBoundDate)
+                    val clampedEnd = parsedEnd.coerceIn(clampedStart, maxBoundDate)
+                    _selectedPreset.value = null
+                    _dateRange.value = clampedStart to clampedEnd
+                } else {
+                    applyDefaultPeriod()
+                }
+            } else {
+                applyDefaultPeriod()
+            }
+        } else {
+            val legacyJson = syncPreferences.savedComparisonSlotsJson
+            if (legacyJson.isNotBlank()) {
+                val legacySlots = parseSlotsJson(legacyJson)
+                initialSeedChecked = true
+                _slots.value = legacySlots
+                applyDefaultPeriod()
+                persistComparisonState()
+                syncPreferences.savedComparisonSlotsJson = ""
+            } else {
+                initialSeedChecked = false
+                _slots.value = emptyList()
+                _tradeTypeCode.value = "A1"
+                _quickPresetAsBundle.value = true
+                applyDefaultPeriod()
+            }
+        }
+        _isHydrated.value = true
+    }
+
+    private fun applyDefaultPeriod() {
+        _selectedPreset.value = PeriodPreset.YEAR_1
+        _dateRange.value = maxBoundDate.minusYears(1).coerceAtLeast(minBoundDate) to maxBoundDate
+    }
+
     val slotUiModels: StateFlow<List<CompareSlotUiModel>> = combine(
         _slots,
         registeredDataByNo,
-        _adHocCache
+        resolvedAdHocByNo
     ) { slots, regMap, adHocMap ->
         slots.map { slot ->
             val reg = regMap[slot.complexNo]
@@ -257,7 +362,7 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
     val comparisonAnalysis: StateFlow<ComplexComparisonEngine.ComparisonAnalysis> = combine(
         _slots,
         registeredDataByNo,
-        _adHocCache,
+        resolvedAdHocByNo,
         _tradeTypeCode,
         _dateRange
     ) { slots, regMap, adHocMap, tradeCode, (start, end) ->
@@ -319,6 +424,7 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
         initialAreaNos: Set<String> = emptySet(),
         isBundle: Boolean = initialAreaNos.isEmpty()
     ) {
+        initialSeedChecked = true
         val current = _slots.value
         if (current.size >= MAX_COMPARE_SLOTS) {
             _statusToast.value = "최대 ${MAX_COMPARE_SLOTS}개 슬롯까지 동시에 비교할 수 있습니다."
@@ -327,7 +433,7 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
 
         val regEntity = registeredComplexes.value.find { it.complexNo == complexNo }
         val regPyeongs = regEntity?.let { repository.parsePyeongList(it.pyeongListJson) }.orEmpty()
-        val cachedPyeongs = _adHocCache.value[complexNo]?.overview?.pyeongList.orEmpty()
+        val cachedPyeongs = resolvedAdHocByNo.value[complexNo]?.overview?.pyeongList.orEmpty()
         val knownPyeongs = regPyeongs.ifEmpty { cachedPyeongs }
 
         val resolvedAreas = when {
@@ -336,12 +442,17 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
             else -> emptySet()
         }
 
+        val cachedOverview = resolvedAdHocByNo.value[complexNo]?.overview
         val newSlot = PersistedCompareSlot(
             slotId = UUID.randomUUID().toString(),
             colorIndex = nextAvailableColorIndex(current),
             complexNo = complexNo,
-            complexName = regEntity?.complexName ?: complexNameHint.ifBlank { "단지 #$complexNo" },
-            cortarAddress = regEntity?.cortarAddress ?: addressHint,
+            complexName = regEntity?.complexName
+                ?: cachedOverview?.complexName
+                ?: complexNameHint.ifBlank { "단지 #$complexNo" },
+            cortarAddress = regEntity?.cortarAddress
+                ?: cachedOverview?.cortarAddress
+                ?: addressHint,
             selectedAreaNos = resolvedAreas,
             isBundleSelection = isBundle
         )
@@ -374,6 +485,7 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun removeSlot(slotId: String) {
+        initialSeedChecked = true
         updateAndPersistSlots(_slots.value.filterNot { it.slotId == slotId })
     }
 
@@ -424,6 +536,7 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
 
     fun setQuickPresetAsBundle(asBundle: Boolean) {
         _quickPresetAsBundle.value = asBundle
+        persistComparisonState()
     }
 
     /** 상단 공통 전용면적 대역 칩 클릭 시 모든 슬롯의 평형을 해당 대역으로 일괄 맞춤 */
@@ -475,12 +588,14 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
 
     fun selectTradeType(tradeTypeCode: String) {
         _tradeTypeCode.value = tradeTypeCode
+        persistComparisonState()
     }
 
     fun selectPeriodPreset(preset: PeriodPreset) {
         _selectedPreset.value = preset
         val start = maxBoundDate.minusMonths(preset.months).coerceAtLeast(minBoundDate)
         _dateRange.value = start to maxBoundDate
+        persistComparisonState()
     }
 
     fun updateDateRangeByFractions(startFraction: Float, endFraction: Float) {
@@ -491,6 +606,7 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
             startFraction = startFraction,
             endFraction = endFraction
         )
+        persistComparisonState()
     }
 
     // --- 미등록 단지 검색 · 온디맨드 조회 · 관심 단지 등록 ---
@@ -543,7 +659,7 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
 
     fun retryAdHocSlot(complexNo: String) {
         _adHocCache.update { it - complexNo }
-        _slots.value.filter { it.complexNo == complexNo }.forEach { ensureAdHocLoaded(it) }
+        _slots.value.filter { it.complexNo == complexNo }.forEach { ensureAdHocLoaded(it, forceRefresh = true) }
     }
 
     /** 비교 중인 미등록 단지를 관심 단지로 정식 등록(이후 매일 호가 범위 이력 자동 누적) */
@@ -555,6 +671,8 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
                 repository.addAndSyncComplex(complexNo)
                     .onSuccess { entity ->
                         _statusToast.value = "'${entity.complexName}' 단지를 관심 단지에 등록했습니다."
+                        // 정식 등록된 단지는 기본 테이블(complexes 등)에 저장되므로 비교 전용 캐시 정리
+                        persistComparisonState()
                     }
                     .onFailure { err ->
                         _statusToast.value = "관심 단지 등록 실패: ${err.message}"
@@ -569,28 +687,72 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
         _statusToast.value = null
     }
 
-    private fun ensureAdHocLoaded(slot: PersistedCompareSlot) {
+    private fun ensureAdHocLoaded(slot: PersistedCompareSlot, forceRefresh: Boolean = false) {
         val complexNo = slot.complexNo
+        val todayStr = LocalDate.now(SEOUL_ZONE).toString()
+        val dbCached = dbCachesByNo.value[complexNo]
         val currentEntry = _adHocCache.value[complexNo]
 
-        if (currentEntry == null || (currentEntry.overview == null && !currentEntry.loadingBase && currentEntry.error == null)) {
+        // DB 캐시에 오늘 수집된 개요·스냅샷이 이미 있다면 메모리 상태로 바로 채우고 누락된 평형의 실거래가만 보충합니다.
+        if (!forceRefresh && currentEntry == null && dbCached?.overview != null && dbCached.cachedDate == todayStr) {
+            val cachedTxMap = dbCached.transactions.groupBy { it.areaNo }
             _adHocCache.update { map ->
-                map + (complexNo to (map[complexNo] ?: AdHocCacheEntry()).copy(loadingBase = true, error = null))
+                map + (complexNo to AdHocCacheEntry(
+                    overview = dbCached.overview,
+                    todaySnapshots = dbCached.snapshots,
+                    transactionsByAreaNo = cachedTxMap,
+                    loadingBase = false,
+                    error = null
+                ))
+            }
+            val neededAreas = slot.selectedAreaNos.ifEmpty {
+                ComplexComparisonEngine.defaultAreaSelection(dbCached.overview.pyeongList, preferBundle = true)
+            }
+            fetchMissingAdHocTransactions(complexNo, dbCached.overview.pyeongList, neededAreas, todayStr)
+            return
+        }
+
+        if (currentEntry == null || (currentEntry.overview == null && !currentEntry.loadingBase && currentEntry.error == null)) {
+            val seedTxMap = dbCached?.transactions.orEmpty().groupBy { it.areaNo }
+            _adHocCache.update { map ->
+                val base = map[complexNo] ?: AdHocCacheEntry(
+                    overview = dbCached?.overview,
+                    todaySnapshots = dbCached?.snapshots.orEmpty(),
+                    transactionsByAreaNo = seedTxMap
+                )
+                map + (complexNo to base.copy(loadingBase = true, error = null))
             }
             viewModelScope.launch {
                 try {
                     val snap = repository.fetchAdHocComplexSnapshot(complexNo)
                     val defaultAreas = ComplexComparisonEngine.defaultAreaSelection(snap.overview.pyeongList, preferBundle = true)
 
+                    var mergedTransactions: List<RealTransactionEntity> = emptyList()
                     _adHocCache.update { map ->
                         val prev = map[complexNo] ?: AdHocCacheEntry()
+                        val preservedTxs = if (prev.transactionsByAreaNo.isNotEmpty()) {
+                            prev.transactionsByAreaNo
+                        } else {
+                            seedTxMap
+                        }
+                        mergedTransactions = preservedTxs.values.flatten()
                         map + (complexNo to prev.copy(
                             overview = snap.overview,
                             todaySnapshots = snap.todaySnapshots,
+                            transactionsByAreaNo = preservedTxs,
                             loadingBase = false,
                             error = null
                         ))
                     }
+
+                    // DB 비교 캐시에 즉시 저장하여 백업 파일(.db.gz) 생성 시 함께 담기게 합니다.
+                    repository.saveComparisonComplexCache(
+                        complexNo = complexNo,
+                        overview = snap.overview,
+                        snapshots = snap.todaySnapshots,
+                        transactions = mergedTransactions,
+                        cachedDate = todayStr
+                    )
 
                     // 슬롯에 아직 선택 평형이 없었거나 임시 단지명이었다면 실제 개요 정보로 보강
                     val updatedSlots = _slots.value.map { s ->
@@ -611,7 +773,7 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
                         .filter { it.complexNo == complexNo }
                         .flatMap { it.selectedAreaNos }
                         .toSet()
-                    fetchMissingAdHocTransactions(complexNo, snap.overview.pyeongList, allNeededAreas)
+                    fetchMissingAdHocTransactions(complexNo, snap.overview.pyeongList, allNeededAreas, todayStr)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -631,13 +793,14 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
         val neededAreas = slot.selectedAreaNos.ifEmpty {
             ComplexComparisonEngine.defaultAreaSelection(overview.pyeongList, preferBundle = true)
         }
-        fetchMissingAdHocTransactions(complexNo, overview.pyeongList, neededAreas)
+        fetchMissingAdHocTransactions(complexNo, overview.pyeongList, neededAreas, todayStr)
     }
 
     private fun fetchMissingAdHocTransactions(
         complexNo: String,
         pyeongList: List<ComplexPyeongInfo>,
-        requestedAreaNos: Set<String>
+        requestedAreaNos: Set<String>,
+        cachedDate: String
     ) {
         val entry = _adHocCache.value[complexNo] ?: return
         val missingAreaNos = requestedAreaNos - entry.transactionsByAreaNo.keys - entry.loadingAreaNos
@@ -654,12 +817,26 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
             try {
                 for (pyeong in targetPyeongs) {
                     val fetched = repository.fetchAdHocRealTransactions(complexNo, listOf(pyeong))
+                    var latestEntry: AdHocCacheEntry? = null
                     _adHocCache.update { map ->
                         val prev = map[complexNo] ?: return@update map
-                        map + (complexNo to prev.copy(
+                        val updated = prev.copy(
                             transactionsByAreaNo = prev.transactionsByAreaNo + (pyeong.areaNo to fetched),
                             loadingAreaNos = prev.loadingAreaNos - pyeong.areaNo
-                        ))
+                        )
+                        latestEntry = updated
+                        map + (complexNo to updated)
+                    }
+                    val snapshotToSave = latestEntry
+                    val overviewToSave = snapshotToSave?.overview
+                    if (snapshotToSave != null && overviewToSave != null) {
+                        repository.saveComparisonComplexCache(
+                            complexNo = complexNo,
+                            overview = overviewToSave,
+                            snapshots = snapshotToSave.todaySnapshots,
+                            transactions = snapshotToSave.transactionsByAreaNo.values.flatten(),
+                            cachedDate = cachedDate
+                        )
                     }
                 }
             } catch (e: CancellationException) {
@@ -683,11 +860,33 @@ class ComplexCompareViewModel(application: Application) : AndroidViewModel(appli
 
     private fun updateAndPersistSlots(newSlots: List<PersistedCompareSlot>) {
         _slots.value = newSlots
-        syncPreferences.savedComparisonSlotsJson = gson.toJson(newSlots)
+        persistComparisonState()
     }
 
-    private fun loadSavedSlots(): List<PersistedCompareSlot> {
-        val raw = syncPreferences.savedComparisonSlotsJson
+    private fun persistComparisonState() {
+        val slotsSnapshot = _slots.value
+        val tradeSnapshot = _tradeTypeCode.value
+        val presetSnapshot = _selectedPreset.value
+        val (rangeStart, rangeEnd) = _dateRange.value
+        val bundleSnapshot = _quickPresetAsBundle.value
+        val registeredNos = registeredComplexes.value.map { it.complexNo }.toSet()
+        val activeUnregisteredNos = slotsSnapshot.map { it.complexNo }.toSet() - registeredNos
+
+        val entity = ComparisonStateEntity(
+            slotsJson = gson.toJson(slotsSnapshot),
+            tradeTypeCode = tradeSnapshot,
+            periodPresetName = presetSnapshot?.name.orEmpty(),
+            customStartDate = if (presetSnapshot == null) rangeStart.toString() else "",
+            customEndDate = if (presetSnapshot == null) rangeEnd.toString() else "",
+            quickPresetAsBundle = bundleSnapshot,
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            repository.saveComparisonState(entity, activeUnregisteredNos)
+        }
+    }
+
+    private fun parseSlotsJson(raw: String): List<PersistedCompareSlot> {
         if (raw.isBlank()) return emptyList()
         return try {
             val type = object : TypeToken<List<PersistedCompareSlot>>() {}.type

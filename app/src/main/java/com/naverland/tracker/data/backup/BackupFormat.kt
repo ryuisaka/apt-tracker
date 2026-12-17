@@ -13,11 +13,14 @@ data class BackupSummary(
     val complexNames: List<String>,
     val snapshotDays: Int,
     val firstDate: String?,
-    val lastDate: String?
+    val lastDate: String?,
+    val compareSlotCount: Int = 0
 ) {
-    /** 예: "단지 2개 · 기록 120일" */
-    fun describeCounts(): String =
-        if (complexCount == 0) "관심 단지 없음" else "단지 ${complexCount}개 · 기록 ${snapshotDays}일"
+    /** 예: "단지 2개 · 기록 120일" 또는 "단지 2개 · 기록 120일 · 단지비교 3개" */
+    fun describeCounts(): String {
+        val base = if (complexCount == 0) "관심 단지 없음" else "단지 ${complexCount}개 · 기록 ${snapshotDays}일"
+        return if (compareSlotCount > 0) "$base · 단지비교 ${compareSlotCount}개" else base
+    }
 
     /** 예: "2026-08-01 ~ 2026-11-27". 기록이 없으면 빈 문자열 */
     fun describePeriod(): String = when {
@@ -112,9 +115,17 @@ object BackupFormat {
      * @param restoreChecked 이 설치본에서 사본 복원 여부를 이미 한 번 판단했는지.
      *   한 번 판단한 뒤에는, 사용자가 단지를 모두 지워 기록이 비어도 사본에서 되살리지 않습니다.
      */
-    fun startupAction(restoreChecked: Boolean, complexCount: Int, copyExists: Boolean): StartupAction = when {
-        complexCount > 0 && !copyExists -> StartupAction.MAKE_COPY
-        complexCount == 0 && copyExists && !restoreChecked -> StartupAction.RESTORE
-        else -> StartupAction.NOTHING
+    fun startupAction(
+        restoreChecked: Boolean,
+        complexCount: Int,
+        copyExists: Boolean,
+        compareSlotCount: Int = 0
+    ): StartupAction {
+        val hasRecords = complexCount > 0 || compareSlotCount > 0
+        return when {
+            hasRecords && !copyExists -> StartupAction.MAKE_COPY
+            !hasRecords && copyExists && !restoreChecked -> StartupAction.RESTORE
+            else -> StartupAction.NOTHING
+        }
     }
 }
