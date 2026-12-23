@@ -30,7 +30,7 @@ class ReferenceParsingTest {
     )
 
     @Test
-    fun realTransactions_parsesRowsAndSkipsCancelledOrUndated() {
+    fun realTransactions_parsesActiveAndCancelledRowsAndSkipsUndated() {
         val json = JSONObject(
             """
             {
@@ -52,8 +52,8 @@ class ReferenceParsingTest {
 
         val rows = NaverLandResponseParser.parseRealTransactions(json, pyeong, "A1", "매매")
 
-        assertEquals("취소 거래와 날짜 없는 거래는 제외", 1, rows.size)
-        val row = rows.single()
+        assertEquals("날짜 없는 거래만 제외하고 취소 거래는 isCancelled=true 로 보존", 2, rows.size)
+        val row = rows[0]
         assertEquals(2026, row.tradeYear)
         assertEquals(10, row.tradeMonth)
         assertEquals(27, row.tradeDate)
@@ -61,6 +61,12 @@ class ReferenceParsingTest {
         assertEquals("12억 500", row.formattedPrice)
         assertEquals("16층", row.floor)
         assertEquals("1", row.areaNo)
+        assertFalse(row.isCancelled)
+
+        val cancelledRow = rows[1]
+        assertEquals(20, cancelledRow.tradeDate)
+        assertEquals(119000L, cancelledRow.dealPriceManwon)
+        assertTrue(cancelledRow.isCancelled)
     }
 
     @Test

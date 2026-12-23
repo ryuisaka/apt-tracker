@@ -27,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +57,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.naverland.tracker.util.AlertSettings
 import kotlin.math.roundToLong
 import androidx.lifecycle.Lifecycle
@@ -296,6 +300,18 @@ fun SyncSettingsScreen(
                 ListingAlertCard(
                     settings = alertSettings,
                     onChange = { viewModel.updateAlertSettings(it) }
+                )
+            }
+
+            // 공공데이터포털 국토교통부 실거래 상세 API 인증키 (등기일 · 동 · 거래유형 · 해제여부 연동)
+            item {
+                MolitApiKeyCard(
+                    hasKey = settings.hasMolitApiKey,
+                    maskedKey = settings.maskedMolitApiKey,
+                    initialKey = remember(settings.hasMolitApiKey, settings.maskedMolitApiKey) {
+                        viewModel.getMolitApiKey()
+                    },
+                    onSaveKey = { viewModel.saveMolitApiKey(it) }
                 )
             }
 
@@ -862,3 +878,120 @@ private fun SyncLogItemCard(log: SyncLogEntity) {
         }
     }
 }
+
+@Composable
+private fun MolitApiKeyCard(
+    hasKey: Boolean,
+    maskedKey: String,
+    initialKey: String,
+    onSaveKey: (String) -> Unit
+) {
+    var inputKey by remember(initialKey) { mutableStateOf(initialKey) }
+    var showRawKey by remember { mutableStateOf(false) }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "국토부 실거래 상세 API (등기·동·호수)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (hasKey) NaverGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = if (hasKey) "연동됨" else "미설정",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasKey) NaverGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "공공데이터포털(data.go.kr)의 '국토교통부_아파트 매매 실거래가 상세 자료' 일반 인증키를 등록하면 " +
+                    "매매 실거래에 [등기] 완료 여부·등기일·동·공시가격 기반 호수 및 기존 매물 추론 적중 검증을 표시합니다. " +
+                    "(Encoding·Decoding 키 모두 자동 인식)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (hasKey && maskedKey.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "등록된 인증키: $maskedKey",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NaverGreen,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = inputKey,
+                onValueChange = { inputKey = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("공공데이터포털 일반 인증키") },
+                placeholder = { Text("Encoding 또는 Decoding 인증키 붙여넣기") },
+                singleLine = true,
+                visualTransformation = if (showRawKey) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    IconButton(onClick = { showRawKey = !showRawKey }) {
+                        Icon(
+                            imageVector = if (showRawKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (showRawKey) "인증키 숨기기" else "인증키 보기"
+                        )
+                    }
+                }
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val trimmedInput = inputKey.trim()
+                val canSave = trimmedInput.isNotEmpty() && trimmedInput != initialKey.trim()
+                Button(
+                    onClick = { onSaveKey(trimmedInput) },
+                    enabled = canSave,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (hasKey) "인증키 변경" else "인증키 저장")
+                }
+                if (hasKey) {
+                    OutlinedButton(
+                        onClick = {
+                            inputKey = ""
+                            onSaveKey("")
+                        }
+                    ) {
+                        Text("삭제", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "인증키는 기기 내부에만 안전하게 보관되며 백업 파일이나 클라우드 백업에는 포함되지 않습니다.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+

@@ -10,12 +10,14 @@ import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.local.entity.OfficialPriceEntity
 import com.naverland.tracker.data.local.entity.RealTransactionEntity
+import com.naverland.tracker.data.local.entity.RealTxInferenceEntity
 import com.naverland.tracker.data.remote.NaverLandResponseParser
 import com.naverland.tracker.data.remote.ReferenceReport
 import android.net.Uri
 import com.naverland.tracker.util.DetailFilterMatcher
 import com.naverland.tracker.util.ListingUnit
 import com.naverland.tracker.util.RealTxListingMatcher
+import com.naverland.tracker.util.RealTxVerificationEngine
 import com.naverland.tracker.util.TradeStats
 import com.naverland.tracker.util.UnitHistoryPoint
 import java.io.IOException
@@ -340,11 +342,13 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val realTradeCounts: StateFlow<Map<String, Int>> = realTransactionsInScope.map { list ->
+        val valid = list.filter { !it.isCancelled }
         mapOf(
-            "ALL" to list.size,
-            "A1" to list.count { it.tradeTypeCode == "A1" },
-            "B1" to list.count { it.tradeTypeCode == "B1" },
-            "B2" to list.count { it.tradeTypeCode == "B2" }
+            "ALL" to valid.size,
+            "A1" to valid.count { it.tradeTypeCode == "A1" },
+            "B1" to valid.count { it.tradeTypeCode == "B1" },
+            "B2" to valid.count { it.tradeTypeCode == "B2" },
+            "CANCELLED" to list.count { it.isCancelled }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
@@ -380,6 +384,31 @@ class ComplexDetailViewModel(application: Application) : AndroidViewModel(applic
     }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RealTxListingMatcher.MatchingReport())
+
+    private val realTxInferences: StateFlow<List<RealTxInferenceEntity>> = _selectedComplexNo
+        .flatMapLatest { no ->
+            if (no.isBlank()) flowOf(emptyList()) else repository.observeRealTxInferences(no)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 등기 완료된 실거래의 동·호수 역산 및 미등기 시점 추론 적중 교차검증 결과 */
+    val realTxVerificationReport: StateFlow<RealTxVerificationEngine.VerificationReport> = combine(
+        allRealTransactions,
+        realTxMatchingReport,
+        realTxInferences,
+        allOfficialPrices,
+        pyeongList
+    ) { txs, matching, pins, officialPrices, pyeongs ->
+        RealTxVerificationEngine.evaluate(
+            transactions = txs,
+            matchingReport = matching,
+            pinnedInferences = pins,
+            officialPrices = officialPrices,
+            pyeongs = pyeongs
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RealTxVerificationEngine.VerificationReport())
 
     // 공시가격: 타입별 정확 매칭 + 동 다중 매칭(101동 등) + 연도별 필터
     val officialPrices: StateFlow<List<OfficialPriceEntity>> = combine(

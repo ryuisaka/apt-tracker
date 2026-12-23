@@ -15,6 +15,7 @@ import com.naverland.tracker.data.local.entity.ComplexPyeongInfo
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.local.entity.OfficialPriceEntity
 import com.naverland.tracker.data.local.entity.RealTransactionEntity
+import com.naverland.tracker.data.local.entity.RealTxInferenceEntity
 import com.naverland.tracker.data.local.entity.SyncLogEntity
 import com.naverland.tracker.data.remote.FetchFailureReason
 import com.naverland.tracker.data.remote.NaverFetchException
@@ -36,6 +37,8 @@ import com.naverland.tracker.util.DailySchedule
 import com.naverland.tracker.util.ListingAlert
 import com.naverland.tracker.util.ListingAlertEvaluator
 import com.naverland.tracker.util.ListingUnit
+import com.naverland.tracker.util.RealTxListingMatcher
+import com.naverland.tracker.util.RealTxVerificationEngine
 import com.naverland.tracker.util.UnitHistoryBuilder
 import com.naverland.tracker.util.UnitHistoryPoint
 import kotlinx.coroutines.flow.map
@@ -87,10 +90,29 @@ class ComplexRepository(
     fun observeRealTransactions(complexNo: String): Flow<List<RealTransactionEntity>> =
         complexDao.observeRealTransactions(complexNo)
 
+    fun observeRealTxInferences(complexNo: String): Flow<List<RealTxInferenceEntity>> =
+        complexDao.observeRealTxInferences(complexNo)
+
     fun observeOfficialPrices(complexNo: String): Flow<List<OfficialPriceEntity>> =
         complexDao.observeOfficialPrices(complexNo)
 
     fun observeSyncLogs(): Flow<List<SyncLogEntity>> = complexDao.observeSyncLogs()
+
+    /**
+     * 공공데이터포털 국토부 실거래 상세 API 인증키를 갱신합니다.
+     * 유효한 새 인증키가 등록·변경되면 다음 동기화 때 즉시 국토부 등기·동 정보를 병합할 수 있도록
+     * 관심 단지들의 부가 정보(실거래가) 수집 시각을 초기화합니다.
+     */
+    suspend fun updateMolitApiKey(rawKey: String) = withContext(Dispatchers.IO) {
+        val trimmed = rawKey.trim()
+        val previous = syncPreferences.molitApiKey
+        syncPreferences.molitApiKey = trimmed
+        if (trimmed.isNotEmpty() && trimmed != previous) {
+            syncMutex.withLock {
+                complexDao.resetAllReferenceSyncTimestamps()
+            }
+        }
+    }
 
     // --- 단지 비교 상태 · 미등록 비교 단지 캐시 (DB 영구 저장 및 백업·복원 연동) ---
 
@@ -256,6 +278,11 @@ class ComplexRepository(
                 formattedPrice = tx.formattedPrice,
                 floor = tx.floor,
                 tradeTypeDetail = tx.tradeTypeDetail,
+                registrationDate = tx.registrationDate,
+                isCancelled = tx.isCancelled,
+                cancelDate = tx.cancelDate,
+                buyerType = tx.buyerType,
+                sellerType = tx.sellerType,
                 syncedAt = now
             )
         }
@@ -393,8 +420,14 @@ class ComplexRepository(
 
         // 실거래가·공시가격은 요청 수가 많고 자주 바뀌지 않으므로 매번 받지 않습니다.
         val includeReference = ReferenceSyncPolicy.shouldFetch(forceReference, existing, startedAt)
+        val existingRealTxs = complexDao.getRealTransactions(complexNo)
 
-        val bundle = remoteDataSource.fetchComplexBundle(complexNo, includeReference)
+        val bundle = remoteDataSource.fetchComplexBundle(
+            complexNo = complexNo,
+            includeReference = includeReference,
+            existingRealTransactions = if (includeReference) existingRealTxs else emptyList(),
+            forceFullMolit = forceReference
+        )
         val overview = bundle.overview
 
         val prevDate = complexDao.getPreviousArticleDate(complexNo, todayStr)
@@ -448,6 +481,11 @@ class ComplexRepository(
                 formattedPrice = tx.formattedPrice,
                 floor = tx.floor,
                 tradeTypeDetail = tx.tradeTypeDetail,
+                registrationDate = tx.registrationDate,
+                isCancelled = tx.isCancelled,
+                cancelDate = tx.cancelDate,
+                buyerType = tx.buyerType,
+                sellerType = tx.sellerType,
                 syncedAt = startedAt
             )
         }
@@ -470,10 +508,24 @@ class ComplexRepository(
         }
         val referenceFetched = bundle.realTransactions != null || bundle.officialPrices != null
 
+        val pinsToUpsert = computePinnedInferences(
+            complexNo = complexNo,
+            todayStr = todayStr,
+            pyeongs = overview.pyeongList,
+            todayArticles = snapshot.articleEntities,
+            existingRealTxs = existingRealTxs,
+            newRealTxs = realTxEntities,
+            newOfficialPrices = officialPriceEntities,
+            nowMillis = startedAt
+        )
+
         val updatedComplex = ComplexEntity(
             complexNo = complexNo,
             complexName = overview.complexName,
             cortarAddress = overview.cortarAddress,
+            cortarNo = overview.cortarNo.ifBlank { existing?.cortarNo.orEmpty() },
+            detailAddress = overview.detailAddress.ifBlank { existing?.detailAddress.orEmpty() },
+            roadAddress = overview.roadAddress.ifBlank { existing?.roadAddress.orEmpty() },
             realEstateTypeName = overview.realEstateTypeName,
             totalHouseholdCount = overview.totalHouseholdCount,
             totalDongCount = overview.totalDongCount,
@@ -507,9 +559,99 @@ class ComplexRepository(
             articles = snapshot.articleEntities,
             dailySnapshots = snapshot.dailySnapshots,
             realTransactions = realTxEntities,
-            officialPrices = officialPriceEntities
+            officialPrices = officialPriceEntities,
+            pinnedInferences = pinsToUpsert
         )
         return StoredSync(updatedComplex, snapshot.articleEntities)
+    }
+
+    /**
+     * 미등기(동 미공개) 상태인 실거래에 대해서만 매물 추론 결과를 박제합니다.
+     * - Phase A: 이번 동기화로 국토부 등기 동 정보가 처음 덮어써지기 직전, 기존 DB에 미등기 상태로 남아 있던
+     *   실거래의 사전 추론을 먼저 박제해 즉시 사후 적중 검증이 가능하도록 합니다.
+     * - Phase B: 오늘 수집 결과 기준으로 여전히 미등기 상태인 실거래(신규 신고분 및 오늘 막 종료된 매물 매칭분)를 박제합니다.
+     */
+    private suspend fun computePinnedInferences(
+        complexNo: String,
+        todayStr: String,
+        pyeongs: List<ComplexPyeongInfo>,
+        todayArticles: List<ArticleSnapshotEntity>,
+        existingRealTxs: List<RealTransactionEntity>,
+        newRealTxs: List<RealTransactionEntity>?,
+        newOfficialPrices: List<OfficialPriceEntity>?,
+        nowMillis: Long
+    ): List<RealTxInferenceEntity> {
+        val hasPhaseAUnregistered = newRealTxs != null && existingRealTxs.any {
+            !it.isCancelled && it.buildingName.isBlank() && it.registrationDate.isBlank()
+        }
+        val effectiveRealTxs = newRealTxs ?: existingRealTxs
+        val hasPhaseBUnregistered = effectiveRealTxs.any {
+            !it.isCancelled && it.buildingName.isBlank() && it.registrationDate.isBlank()
+        }
+        if (!hasPhaseAUnregistered && !hasPhaseBUnregistered) return emptyList()
+
+        val existingPins = complexDao.getRealTxInferences(complexNo)
+        val removedHistory = complexDao.getRemovedArticlesSnapshot(complexNo)
+        val existingDates = complexDao.getArticleSnapshotDates(complexNo)
+        val effectiveOfficialPrices = newOfficialPrices ?: complexDao.getOfficialPrices(complexNo)
+
+        val allRemovedUnitIds = HashSet<String>().apply {
+            removedHistory.forEach { if (it.changeStatus == "REMOVED" && it.unitId.isNotBlank()) add(it.unitId) }
+            todayArticles.forEach { if (it.changeStatus == "REMOVED" && it.unitId.isNotBlank()) add(it.unitId) }
+        }
+        val todayRemoved = todayArticles.filter { art ->
+            art.changeStatus == "REMOVED" ||
+                (art.changeStatus == "AD_WITHDRAWN" && art.unitId.isNotBlank() && art.unitId in allRemovedUnitIds)
+        }
+        val combinedRemoved = removedHistory.filter { it.date != todayStr } + todayRemoved
+        if (combinedRemoved.isEmpty()) return emptyList()
+
+        val allDates = (existingDates + todayStr).distinct()
+        val upsertsByKey = LinkedHashMap<String, RealTxInferenceEntity>()
+
+        if (hasPhaseAUnregistered) {
+            val reportA = RealTxListingMatcher.matchAll(
+                transactions = existingRealTxs,
+                removedArticles = combinedRemoved,
+                latestArticles = todayArticles,
+                pyeongs = pyeongs,
+                officialPrices = effectiveOfficialPrices,
+                snapshotDates = allDates
+            )
+            val pinsA = RealTxVerificationEngine.collectInferencesToPin(
+                transactions = existingRealTxs,
+                matchingReport = reportA,
+                existingPins = existingPins,
+                pyeongs = pyeongs,
+                nowMillis = nowMillis
+            )
+            pinsA.forEach { upsertsByKey[it.inferenceKey] = it }
+        }
+
+        if (hasPhaseBUnregistered) {
+            val mergedPins = (existingPins.associateBy { it.inferenceKey } + upsertsByKey).values.toList()
+            val txsForMatching = effectiveRealTxs.mapIndexed { idx, tx ->
+                if (tx.id > 0L) tx else tx.copy(id = idx + 1L)
+            }
+            val reportB = RealTxListingMatcher.matchAll(
+                transactions = txsForMatching,
+                removedArticles = combinedRemoved,
+                latestArticles = todayArticles,
+                pyeongs = pyeongs,
+                officialPrices = effectiveOfficialPrices,
+                snapshotDates = allDates
+            )
+            val pinsB = RealTxVerificationEngine.collectInferencesToPin(
+                transactions = txsForMatching,
+                matchingReport = reportB,
+                existingPins = mergedPins,
+                pyeongs = pyeongs,
+                nowMillis = nowMillis
+            )
+            pinsB.forEach { upsertsByKey[it.inferenceKey] = it }
+        }
+
+        return upsertsByKey.values.toList()
     }
 
     /** 자동 동기화가 "가장 최근에 실행됐어야 하는" 예정 시각 (오늘 예정 시각이 지났으면 오늘, 아니면 어제) */

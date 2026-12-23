@@ -205,6 +205,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncPreferences.updateAlertSettings(settings)
     }
 
+    // --- 공공데이터포털 국토부 실거래 상세 API 인증키 ---
+    fun getMolitApiKey(): String = syncPreferences.molitApiKey
+
+    fun saveMolitApiKey(rawKey: String) {
+        val trimmed = rawKey.trim()
+        viewModelScope.launch {
+            repository.updateMolitApiKey(trimmed)
+            _bannerMessage.value = if (trimmed.isEmpty()) {
+                "국토부 실거래 API 인증키를 삭제했습니다."
+            } else {
+                "국토부 실거래 API 인증키를 저장했습니다. 다음 동기화부터 등기·동 정보를 병합합니다."
+            }
+        }
+    }
+
     /** 정확 알람 권한 등 시스템 설정이 바뀌었을 수 있을 때 스케줄을 다시 적용합니다. */
     fun reapplySchedule() {
         scheduleManager.applyCurrentSchedule()

@@ -22,11 +22,12 @@ data class RealTransactionSummary(
             transactions: List<RealTransactionEntity>,
             selectedTradeType: String
         ): RealTransactionSummary {
-            val latestDate = transactions.firstOrNull()?.formattedDate?.ifBlank { "-" } ?: "-"
+            val validTransactions = transactions.filter { !it.isCancelled }
+            val latestDate = validTransactions.firstOrNull()?.formattedDate?.ifBlank { "-" } ?: "-"
 
-            val deals = transactions.filter { it.tradeTypeCode == "A1" && it.dealPriceManwon > 0L }
-            val leases = transactions.filter { it.tradeTypeCode == "B1" && it.dealPriceManwon > 0L }
-            val rents = transactions.filter {
+            val deals = validTransactions.filter { it.tradeTypeCode == "A1" && it.dealPriceManwon > 0L }
+            val leases = validTransactions.filter { it.tradeTypeCode == "B1" && it.dealPriceManwon > 0L }
+            val rents = validTransactions.filter {
                 it.tradeTypeCode == "B2" && (it.dealPriceManwon > 0L || it.monthlyRentManwon > 0L)
             }
 

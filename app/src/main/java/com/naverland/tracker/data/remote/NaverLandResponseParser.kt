@@ -25,6 +25,15 @@ object NaverLandResponseParser {
 
     data class DongRef(val dongNo: String, val dongName: String)
 
+    data class RegionRef(val cortarNo: String, val cortarName: String)
+
+    data class ComplexDetailMeta(
+        val cortarAddress: String,
+        val cortarNo: String,
+        val detailAddress: String,
+        val roadAddress: String
+    )
+
     fun parseSearch(json: JSONObject): List<SearchComplexItem> {
         val arr = json.optJSONArray("complexes") ?: return emptyList()
         val results = mutableListOf<SearchComplexItem>()
@@ -80,6 +89,9 @@ object NaverLandResponseParser {
             complexNo = complexNo,
             complexName = complexName,
             cortarAddress = json.str("cortarAddress", ""),
+            cortarNo = json.str("cortarNo", "").trim(),
+            detailAddress = json.str("detailAddress", "").trim(),
+            roadAddress = json.str("roadAddress", "").trim(),
             realEstateTypeName = json.str("realEstateTypeName", "아파트"),
             totalHouseholdCount = json.optInt("totalHouseHoldCount", json.optInt("totalHouseholdCount", 0)),
             totalDongCount = json.optInt("totalDongCount", 0),
@@ -90,10 +102,44 @@ object NaverLandResponseParser {
         )
     }
 
+    /** /api/complexes/{no} 응답에서 주소·법정동코드(cortarNo)·지번·도로명주소를 꺼냅니다. */
+    fun parseComplexDetailMeta(json: JSONObject): ComplexDetailMeta {
+        val detail = json.optJSONObject("complexDetail") ?: return ComplexDetailMeta("", "", "", "")
+        val roadPrefix = detail.str("roadAddressPrefix").trim()
+        val roadPart = detail.str("roadAddress").trim()
+        val combinedRoad = when {
+            roadPrefix.isNotEmpty() && roadPart.isNotEmpty() && !roadPart.startsWith(roadPrefix) ->
+                "$roadPrefix $roadPart"
+            roadPart.isNotEmpty() -> roadPart
+            else -> roadPrefix
+        }
+        val address = detail.str("address")
+            .ifBlank { detail.str("cortarAddress") }
+            .ifBlank { combinedRoad }
+        return ComplexDetailMeta(
+            cortarAddress = address.trim(),
+            cortarNo = detail.str("cortarNo").trim(),
+            detailAddress = detail.str("detailAddress").ifBlank { detail.str("jibun") }.trim(),
+            roadAddress = combinedRoad
+        )
+    }
+
     /** /api/complexes/{no} 응답에서 주소를 꺼냅니다. 없으면 빈 문자열. */
-    fun parseDetailAddress(json: JSONObject): String {
-        val detail = json.optJSONObject("complexDetail") ?: return ""
-        return detail.str("address").ifBlank { detail.str("roadAddress") }
+    fun parseDetailAddress(json: JSONObject): String =
+        parseComplexDetailMeta(json).cortarAddress
+
+    fun parseRegionList(json: JSONObject): List<RegionRef> {
+        val arr = json.optJSONArray("regionList") ?: return emptyList()
+        val result = mutableListOf<RegionRef>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val no = obj.str("cortarNo").trim()
+            val name = obj.str("cortarName").trim()
+            if (no.isNotBlank() && name.isNotBlank()) {
+                result.add(RegionRef(cortarNo = no, cortarName = name))
+            }
+        }
+        return result
     }
 
     fun parseArticlePage(json: JSONObject, overview: RemoteComplexOverview): ArticlePage {
@@ -181,15 +227,23 @@ object NaverLandResponseParser {
             val priceArr = monthArr.optJSONObject(m)?.optJSONArray("realPriceList") ?: continue
             for (p in 0 until priceArr.length()) {
                 val pObj = priceArr.optJSONObject(p) ?: continue
-                // 취소된 거래 제외 (값이 "Y" 문자열 또는 true 로 올 수 있음)
-                val deleted = pObj.str("deleteYn", "N")
-                if (deleted.equals("Y", ignoreCase = true) || deleted.equals("true", ignoreCase = true)) continue
-
                 // 날짜가 없는 항목은 임의 값으로 채우지 않고 버립니다.
                 val tradeYear = pObj.optInt("tradeYear", 0)
                 val tradeMonth = pObj.optInt("tradeMonth", 0)
                 val tradeDate = pObj.optInt("tradeDate", 0)
                 if (tradeYear <= 0 || tradeMonth <= 0 || tradeDate <= 0) continue
+
+                val deleted = pObj.str("deleteYn", "N")
+                val cdealType = pObj.str("cdealType", "")
+                val cancelDate = MolitAptTradeParser.normalizeMolitDate(
+                    pObj.str("cdealDay")
+                        .ifBlank { pObj.str("cancelDealDay") }
+                        .ifBlank { pObj.str("deleteYmd") }
+                )
+                val isCancelled = deleted.equals("Y", ignoreCase = true) ||
+                    deleted.equals("true", ignoreCase = true) ||
+                    cdealType.equals("O", ignoreCase = true) ||
+                    cancelDate.isNotBlank()
 
                 // 표시용 금액: 매매·전세는 "7억 5,000", 월세는 "보증금/월세"("5억/100") 형태로 함께 내려옵니다.
                 val formattedPriceRaw = pObj.str("formattedPrice")
@@ -206,7 +260,22 @@ object NaverLandResponseParser {
                     PriceParser.parseToManwon(pObj.str("rentPrice")),
                     PriceParser.parseToManwon(formattedPriceRaw.substringAfter("/", ""))
                 )
+                if (dealPriceManwon <= 0L && monthlyRentManwon <= 0L) continue
+
                 val floor = pObj.str("floor", "")
+                val dongRaw = pObj.str("buildingName")
+                    .ifBlank { pObj.str("aptDong") }
+                    .ifBlank { pObj.str("dongName") }
+                val rgstDate = MolitAptTradeParser.normalizeMolitDate(
+                    pObj.str("rgstDate")
+                        .ifBlank { pObj.str("registrationDate") }
+                        .ifBlank { pObj.str("rgstYmd") }
+                )
+                val dealDetail = pObj.str("dealingGbn")
+                    .ifBlank { pObj.str("dealTypeName") }
+                    .trim()
+                    .takeIf { it.isNotEmpty() && it !in TRADE_TYPE_CODES }
+                    .orEmpty()
 
                 result.add(
                     RemoteRealTransactionItem(
@@ -215,7 +284,7 @@ object NaverLandResponseParser {
                         areaNo = pyeong.areaNo,
                         areaName = pyeong.areaName,
                         exclusiveArea = pyeong.exclusiveAreaDouble,
-                        buildingName = pObj.str("buildingName", ""),
+                        buildingName = MolitAptTradeParser.normalizeDongName(dongRaw),
                         tradeYear = tradeYear,
                         tradeMonth = tradeMonth,
                         tradeDate = tradeDate,
@@ -223,15 +292,22 @@ object NaverLandResponseParser {
                         monthlyRentManwon = monthlyRentManwon,
                         formattedPrice = formattedPriceRaw
                             .ifBlank { PriceParser.formatManwon(dealPriceManwon) },
-                        floor = if (floor.isNotBlank()) "${floor}층" else "",
+                        floor = if (floor.isNotBlank()) "${floor.removeSuffix("층")}층" else "",
                         // 응답의 tradeType 은 거래유형 코드(A1 등)라 화면 표시에 쓰지 않습니다.
-                        tradeTypeDetail = ""
+                        tradeTypeDetail = dealDetail,
+                        registrationDate = rgstDate,
+                        isCancelled = isCancelled,
+                        cancelDate = cancelDate,
+                        buyerType = pObj.str("buyerGbn", "").trim(),
+                        sellerType = pObj.str("slerGbn", "").trim()
                     )
                 )
             }
         }
         return result
     }
+
+    private val TRADE_TYPE_CODES = setOf("A1", "B1", "B2", "B3")
 
     fun parseDongList(json: JSONObject): List<DongRef> {
         val arr = json.optJSONArray("buildingList")

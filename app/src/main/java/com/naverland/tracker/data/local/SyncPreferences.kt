@@ -13,7 +13,9 @@ data class SyncSettingsState(
     val syncMinute: Int = 0,
     val wifiOnly: Boolean = false,
     val notifyOnSyncComplete: Boolean = true,
-    val lastScheduledNextRunMillis: Long = 0L
+    val lastScheduledNextRunMillis: Long = 0L,
+    val hasMolitApiKey: Boolean = false,
+    val maskedMolitApiKey: String = ""
 )
 
 class SyncPreferences(context: Context) {
@@ -21,9 +23,8 @@ class SyncPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("naver_land_sync_prefs", Context.MODE_PRIVATE)
 
-    // 네이버 접속 세션(토큰·쿠키)은 설정과 다른 파일에 둡니다.
+    // 네이버 접속 세션(토큰·쿠키)과 공공데이터 API 인증키는 설정과 다른 파일에 둡니다.
     // 이 파일은 클라우드 백업·기기 이전 대상에서 제외되어 있습니다(res/xml 의 백업 규칙).
-    // 세션은 다른 기기에서 쓸 값이 아니고, 없으면 다음 요청 때 자동으로 새로 받습니다.
     private val sessionPrefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(SESSION_PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -42,14 +43,23 @@ class SyncPreferences(context: Context) {
     val settingsFlow: StateFlow<SyncSettingsState> = _settingsFlow.asStateFlow()
 
     private fun readState(): SyncSettingsState {
+        val rawMolitKey = sessionPrefs.getString(KEY_MOLIT_API_KEY, "")?.trim().orEmpty()
         return SyncSettingsState(
             autoSyncEnabled = prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, true),
             syncHour = prefs.getInt(KEY_SYNC_HOUR, 9),
             syncMinute = prefs.getInt(KEY_SYNC_MINUTE, 0),
             wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, false),
             notifyOnSyncComplete = prefs.getBoolean(KEY_NOTIFY_COMPLETE, true),
-            lastScheduledNextRunMillis = prefs.getLong(KEY_NEXT_RUN_MILLIS, 0L)
+            lastScheduledNextRunMillis = prefs.getLong(KEY_NEXT_RUN_MILLIS, 0L),
+            hasMolitApiKey = rawMolitKey.isNotEmpty(),
+            maskedMolitApiKey = maskApiKey(rawMolitKey)
         )
+    }
+
+    private fun maskApiKey(key: String): String {
+        if (key.isEmpty()) return ""
+        if (key.length <= 8) return "${key.take(2)}••••"
+        return "${key.take(4)}••••••••${key.takeLast(4)}"
     }
 
     fun updateAutoSyncEnabled(enabled: Boolean) {
@@ -74,6 +84,14 @@ class SyncPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_NOTIFY_COMPLETE, notify).apply()
         _settingsFlow.value = readState()
     }
+
+    /** 공공데이터포털 국토부 실거래 상세 API 인증키 (Encoding/Decoding 모두 허용) */
+    var molitApiKey: String
+        get() = sessionPrefs.getString(KEY_MOLIT_API_KEY, "")?.trim().orEmpty()
+        set(value) {
+            sessionPrefs.edit().putString(KEY_MOLIT_API_KEY, value.trim()).apply()
+            _settingsFlow.value = readState()
+        }
 
     // --- 변동 알림 조건 ---
     private val _alertSettingsFlow = MutableStateFlow(readAlertSettings())
@@ -153,6 +171,7 @@ class SyncPreferences(context: Context) {
         private const val KEY_BEARER_TOKEN = "cached_bearer_token"
         private const val KEY_BEARER_TOKEN_AT = "cached_bearer_token_at"
         private const val KEY_COOKIE_HEADER = "cached_cookie_header"
+        private const val KEY_MOLIT_API_KEY = "molit_apt_trade_api_key"
         private const val KEY_DEFAULT_COMPLEX_HANDLED = "default_complex_handled_v2"
         private const val KEY_LAST_FULL_SYNC_AT = "last_full_sync_succeeded_at"
         private const val KEY_COMPARISON_SLOTS_JSON = "comparison_slots_json_v1"

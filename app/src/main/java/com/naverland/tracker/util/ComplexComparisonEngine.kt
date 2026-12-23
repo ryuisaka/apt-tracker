@@ -390,11 +390,12 @@ object ComplexComparisonEngine {
     ): SlotComparisonSummary {
         val areaLabel = formatSlotAreaLabel(slot.pyeongList, slot.selectedAreaNos, slot.isBundleSelection)
 
-        // 1) 실거래가 필터링 및 시간순 정렬
+        // 1) 실거래가 필터링 및 시간순 정렬 (해제/취소 거래 제외)
         val matchedDeals = slot.realTransactions
             .asSequence()
             .filter { tx ->
-                tx.tradeTypeCode == tradeTypeCode &&
+                !tx.isCancelled &&
+                    tx.tradeTypeCode == tradeTypeCode &&
                     tx.dealPriceManwon > 0L &&
                     DetailFilterMatcher.matchesArea(
                         selectedAreaNos = slot.selectedAreaNos,

@@ -12,6 +12,7 @@ import com.naverland.tracker.data.local.entity.ComplexEntity
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.local.entity.OfficialPriceEntity
 import com.naverland.tracker.data.local.entity.RealTransactionEntity
+import com.naverland.tracker.data.local.entity.RealTxInferenceEntity
 import com.naverland.tracker.data.local.entity.SyncLogEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -40,6 +41,9 @@ interface ComplexDao {
     @Query("UPDATE complexes SET lastSyncStatus = :status WHERE complexNo = :complexNo")
     suspend fun updateSyncStatus(complexNo: String, status: String)
 
+    @Query("UPDATE complexes SET lastReferenceSyncedAt = 0")
+    suspend fun resetAllReferenceSyncTimestamps()
+
     /**
      * 한 단지의 동기화 결과를 한 트랜잭션으로 저장합니다.
      * 중간에 실패하면 오늘 스냅샷이 반쯤 지워진 상태로 남지 않고 전부 되돌려집니다.
@@ -52,7 +56,8 @@ interface ComplexDao {
         articles: List<ArticleSnapshotEntity>,
         dailySnapshots: List<DailySnapshotEntity>,
         realTransactions: List<RealTransactionEntity>?,
-        officialPrices: List<OfficialPriceEntity>?
+        officialPrices: List<OfficialPriceEntity>?,
+        pinnedInferences: List<RealTxInferenceEntity> = emptyList()
     ) {
         deleteArticleSnapshotsForDate(complex.complexNo, date)
         upsertArticleSnapshots(articles)
@@ -60,6 +65,7 @@ interface ComplexDao {
         upsertDailySnapshots(dailySnapshots)
         if (realTransactions != null) replaceRealTransactions(complex.complexNo, realTransactions)
         if (officialPrices != null) replaceOfficialPrices(complex.complexNo, officialPrices)
+        if (pinnedInferences.isNotEmpty()) upsertRealTxInferences(pinnedInferences)
         upsertComplex(complex)
     }
 
@@ -182,6 +188,27 @@ interface ComplexDao {
 
     @Query(
         """
+        SELECT * FROM article_snapshots
+        WHERE complexNo = :complexNo
+          AND (
+            changeStatus = 'REMOVED'
+            OR (
+              changeStatus = 'AD_WITHDRAWN'
+              AND unitId != ''
+              AND unitId IN (
+                SELECT DISTINCT unitId FROM article_snapshots
+                WHERE complexNo = :complexNo AND changeStatus = 'REMOVED'
+              )
+            )
+          )
+        ORDER BY date DESC
+        LIMIT 5000
+        """
+    )
+    suspend fun getRemovedArticlesSnapshot(complexNo: String): List<ArticleSnapshotEntity>
+
+    @Query(
+        """
         SELECT * FROM article_snapshots 
         WHERE complexNo = :complexNo 
           AND date = (SELECT MAX(date) FROM article_snapshots WHERE complexNo = :complexNo)
@@ -265,7 +292,7 @@ interface ComplexDao {
         """
         SELECT * FROM real_transactions 
         WHERE complexNo = :complexNo 
-        ORDER BY tradeYear DESC, tradeMonth DESC, tradeDate DESC
+        ORDER BY tradeYear DESC, tradeMonth DESC, tradeDate DESC, isCancelled ASC, dealPriceManwon DESC
         """
     )
     fun observeRealTransactions(complexNo: String): Flow<List<RealTransactionEntity>>
@@ -283,6 +310,22 @@ interface ComplexDao {
             insertRealTransactions(items)
         }
     }
+
+    // --- Real Transaction Pre-Registration Inferences (미등기 시점 추론 박제) ---
+    @Query("SELECT * FROM real_tx_inferences WHERE complexNo = :complexNo")
+    fun observeRealTxInferences(complexNo: String): Flow<List<RealTxInferenceEntity>>
+
+    @Query("SELECT * FROM real_tx_inferences WHERE complexNo = :complexNo")
+    suspend fun getRealTxInferences(complexNo: String): List<RealTxInferenceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRealTxInferences(items: List<RealTxInferenceEntity>)
+
+    @Query("DELETE FROM real_tx_inferences WHERE complexNo = :complexNo")
+    suspend fun deleteRealTxInferencesForComplex(complexNo: String)
+
+    @Query("DELETE FROM real_tx_inferences")
+    suspend fun deleteAllRealTxInferences()
 
     // --- Official Prices (공시가격) ---
     @Query(
@@ -336,6 +379,7 @@ interface ComplexDao {
         deleteArticleSnapshotsForComplex(complexNo)
         deleteDailySnapshotsForComplex(complexNo)
         deleteRealTransactionsForComplex(complexNo)
+        deleteRealTxInferencesForComplex(complexNo)
         deleteOfficialPricesForComplex(complexNo)
         deleteComplex(complexNo)
     }
@@ -423,6 +467,7 @@ interface ComplexDao {
         deleteAllArticleSnapshots()
         deleteAllDailySnapshots()
         deleteAllRealTransactions()
+        deleteAllRealTxInferences()
         deleteAllOfficialPrices()
         deleteAllSyncLogs()
         deleteAllComparisonCaches()

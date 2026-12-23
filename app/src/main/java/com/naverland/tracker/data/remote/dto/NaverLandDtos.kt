@@ -19,6 +19,9 @@ data class RemoteComplexOverview(
     val complexNo: String,
     val complexName: String,
     val cortarAddress: String,
+    val cortarNo: String = "",
+    val detailAddress: String = "",
+    val roadAddress: String = "",
     val realEstateTypeName: String,
     val totalHouseholdCount: Int,
     val totalDongCount: Int,
@@ -67,7 +70,12 @@ data class RemoteRealTransactionItem(
     val monthlyRentManwon: Long,
     val formattedPrice: String,
     val floor: String,
-    val tradeTypeDetail: String
+    val tradeTypeDetail: String,
+    val registrationDate: String = "",
+    val isCancelled: Boolean = false,
+    val cancelDate: String = "",
+    val buyerType: String = "",
+    val sellerType: String = ""
 )
 
 data class RemoteOfficialPriceItem(

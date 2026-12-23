@@ -319,6 +319,10 @@ class DatabaseBackupManager(
                 target.upsertArticleSnapshots(source.getArticleSnapshotsByDate(complexNo, date))
             }
             target.insertRealTransactions(source.getRealTransactions(complexNo))
+            val inferences = source.getRealTxInferences(complexNo)
+            if (inferences.isNotEmpty()) {
+                target.upsertRealTxInferences(inferences)
+            }
             target.insertOfficialPrices(source.getOfficialPrices(complexNo))
         }
         target.insertSyncLogs(source.getAllSyncLogs())

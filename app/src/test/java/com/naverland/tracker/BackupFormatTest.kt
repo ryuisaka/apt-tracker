@@ -24,7 +24,7 @@ class BackupFormatTest {
     }
 
     private fun inspect(header: ByteArray) =
-        BackupFormat.inspectHeader(header, oldestVersion = 4, currentVersion = 7)
+        BackupFormat.inspectHeader(header, oldestVersion = 4, currentVersion = 8)
 
     @Test
     fun `gzip 은 앞의 두 바이트로 알아본다`() {
@@ -36,6 +36,7 @@ class BackupFormatTest {
 
     @Test
     fun `현재 버전과 마이그레이션할 수 있는 예전 버전은 복원할 수 있다`() {
+        assertEquals(HeaderVerdict.Restorable(8), inspect(sqliteHeader(8)))
         assertEquals(HeaderVerdict.Restorable(7), inspect(sqliteHeader(7)))
         assertEquals(HeaderVerdict.Restorable(6), inspect(sqliteHeader(6)))
         assertEquals(HeaderVerdict.Restorable(5), inspect(sqliteHeader(5)))
@@ -50,7 +51,7 @@ class BackupFormatTest {
 
     @Test
     fun `더 새 버전의 앱에서 만든 백업은 받지 않는다`() {
-        assertEquals(HeaderVerdict.TooNew(8), inspect(sqliteHeader(8)))
+        assertEquals(HeaderVerdict.TooNew(9), inspect(sqliteHeader(9)))
         // 256 이상의 버전도 바르게 읽는다(여러 바이트)
         assertEquals(HeaderVerdict.TooNew(300), inspect(sqliteHeader(300)))
     }

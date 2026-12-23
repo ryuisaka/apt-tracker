@@ -14,6 +14,7 @@ import com.naverland.tracker.data.local.entity.ComplexEntity
 import com.naverland.tracker.data.local.entity.DailySnapshotEntity
 import com.naverland.tracker.data.local.entity.OfficialPriceEntity
 import com.naverland.tracker.data.local.entity.RealTransactionEntity
+import com.naverland.tracker.data.local.entity.RealTxInferenceEntity
 import com.naverland.tracker.data.local.entity.SyncLogEntity
 
 @Database(
@@ -22,6 +23,7 @@ import com.naverland.tracker.data.local.entity.SyncLogEntity
         DailySnapshotEntity::class,
         ArticleSnapshotEntity::class,
         RealTransactionEntity::class,
+        RealTxInferenceEntity::class,
         OfficialPriceEntity::class,
         SyncLogEntity::class,
         ComparisonStateEntity::class,
@@ -97,10 +99,62 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v8: 국토부 실거래 등기·동·해제·거래주체 연동 및 미등기 시점 추론 박제(사후 적중 검증) 지원.
+         * - complexes: 법정동코드(cortarNo), 지번(detailAddress), 도로명주소(roadAddress) 추가
+         * - real_transactions: 등기일자(registrationDate), 해제여부(isCancelled), 해제일(cancelDate), 매수/매도 주체 추가
+         * - real_tx_inferences: 등기 전 매물 추론 결과 영구 박제 테이블 추가
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE complexes ADD COLUMN cortarNo TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE complexes ADD COLUMN detailAddress TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE complexes ADD COLUMN roadAddress TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE real_transactions ADD COLUMN registrationDate TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE real_transactions ADD COLUMN isCancelled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE real_transactions ADD COLUMN cancelDate TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE real_transactions ADD COLUMN buyerType TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE real_transactions ADD COLUMN sellerType TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `real_tx_inferences` (" +
+                        "`inferenceKey` TEXT NOT NULL, " +
+                        "`complexNo` TEXT NOT NULL, " +
+                        "`tradeTypeCode` TEXT NOT NULL, " +
+                        "`areaNo` TEXT NOT NULL, " +
+                        "`formattedDate` TEXT NOT NULL, " +
+                        "`floor` TEXT NOT NULL, " +
+                        "`dealPriceManwon` INTEGER NOT NULL, " +
+                        "`monthlyRentManwon` INTEGER NOT NULL, " +
+                        "`primaryUnitId` TEXT NOT NULL, " +
+                        "`primaryDong` TEXT NOT NULL, " +
+                        "`primaryFloorInfo` TEXT NOT NULL, " +
+                        "`primaryDirection` TEXT NOT NULL, " +
+                        "`primaryAskPriceManwon` INTEGER NOT NULL, " +
+                        "`primaryAskRentManwon` INTEGER NOT NULL, " +
+                        "`priceDiffFromAskManwon` INTEGER NOT NULL, " +
+                        "`isRentDiff` INTEGER NOT NULL, " +
+                        "`statusDate` TEXT NOT NULL, " +
+                        "`confidence` TEXT NOT NULL, " +
+                        "`score` INTEGER NOT NULL, " +
+                        "`alternativesJson` TEXT NOT NULL, " +
+                        "`pinnedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`inferenceKey`)" +
+                        ")"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_real_tx_inferences_complexNo` " +
+                        "ON `real_tx_inferences` (`complexNo`)"
+                )
+                db.execSQL("UPDATE complexes SET lastReferenceSyncedAt = 0")
+            }
+        }
+
         const val DATABASE_NAME = "naver_land_tracker.db"
 
         /** 현재 스키마 버전. 올릴 때는 Migration 을 함께 추가합니다. */
-        const val SCHEMA_VERSION = 7
+        const val SCHEMA_VERSION = 8
 
         /** 이보다 오래된 버전의 파일은 이력을 버리고 새로 만들기 때문에 백업으로도 받지 않습니다. */
         const val OLDEST_MIGRATABLE_VERSION = 4
@@ -126,7 +180,7 @@ abstract class AppDatabase : RoomDatabase() {
                 // v4 부터는 누적 이력을 보존해야 하므로, 스키마를 바꿀 때는 반드시
                 // Migration 을 작성해 addMigrations(...) 로 등록하세요. (없으면 실행 시 예외 발생)
                 .fallbackToDestructiveMigrationFrom(1, 2, 3)
-                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
         }
     }

@@ -33,5 +33,15 @@ data class RealTransactionEntity(
     val formattedPrice: String = "", // 예: "11억 8,500"
     val floor: String = "", // 층수
     val tradeTypeDetail: String = "", // 중개거래 / 직거래 등
+    val registrationDate: String = "", // 소유권 이전 등기일자 (예: "2026.11.15")
+    val isCancelled: Boolean = false, // 계약 해제(거래취소) 여부
+    val cancelDate: String = "", // 해제사유발생일 (예: "2026.07.10")
+    val buyerType: String = "", // 매수자 구분 (개인 / 법인 등)
+    val sellerType: String = "", // 매도자 구분 (개인 / 법인 등)
     val syncedAt: Long = System.currentTimeMillis()
-)
+) {
+    /** 등기 완료된 매매 거래인지 여부 (국토부에서 등기일자 또는 등기 후 동 정보가 공개된 건) */
+    val isRegistered: Boolean
+        get() = tradeTypeCode == "A1" && !isCancelled &&
+            (registrationDate.isNotBlank() || buildingName.isNotBlank())
+}

@@ -104,6 +104,7 @@ import com.naverland.tracker.util.NaverLandUrlParser
 import com.naverland.tracker.util.PriceParser
 import com.naverland.tracker.util.RealTransactionSummary
 import com.naverland.tracker.util.RealTxListingMatcher
+import com.naverland.tracker.util.RealTxVerificationEngine
 import com.naverland.tracker.util.TradeStats
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -142,6 +143,7 @@ fun ComplexDetailScreen(
     val realTransactions by viewModel.realTransactions.collectAsState()
     val realTradeCounts by viewModel.realTradeCounts.collectAsState()
     val realTxMatchingReport by viewModel.realTxMatchingReport.collectAsState()
+    val realTxVerificationReport by viewModel.realTxVerificationReport.collectAsState()
     val officialPrices by viewModel.officialPrices.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val statusToast by viewModel.statusToast.collectAsState()
@@ -334,6 +336,7 @@ fun ComplexDetailScreen(
                     onUnitClick = { viewModel.showUnitHistory(it) },
                     units = filteredUnits,
                     inferredDealsByUnitId = realTxMatchingReport.byUnitId,
+                    verifiedStatusByUnitId = realTxVerificationReport.verifiedStatusByUnitId,
                     changeSummary = changeSummary,
                     selectedTradeType = selectedTradeType,
                     selectedChangeFilter = selectedChangeFilter,
@@ -352,6 +355,7 @@ fun ComplexDetailScreen(
                     transactions = realTransactions,
                     tradeCounts = realTradeCounts,
                     matchingByTxKey = realTxMatchingReport.byTxKey,
+                    verificationReport = realTxVerificationReport,
                     selectedTradeType = selectedRealTradeType,
                     hasSelectedAreas = selectedAreaNos.isNotEmpty(),
                     areaLabel = areaLabel,
@@ -781,6 +785,7 @@ private fun CurrentListingsTab(
     onUnitClick: (ListingUnit) -> Unit,
     units: List<ListingUnit>,
     inferredDealsByUnitId: Map<String, RealTxListingMatcher.InferredUnitDeal>,
+    verifiedStatusByUnitId: Map<String, RealTxVerificationEngine.VerificationStatus> = emptyMap(),
     changeSummary: Map<String, Int>,
     selectedTradeType: String,
     selectedChangeFilter: String,
@@ -1045,9 +1050,11 @@ private fun CurrentListingsTab(
                 val matchedDeal = candidateDeal?.takeIf {
                     it.statusDate.isBlank() || it.statusDate == unit.representative.date
                 }
+                val verifiedStatus = if (matchedDeal != null) verifiedStatusByUnitId[unit.unitId] else null
                 ListingUnitCard(
                     unit = unit,
                     inferredDeal = matchedDeal,
+                    verifiedStatus = verifiedStatus,
                     onClick = { onUnitClick(unit) }
                 )
             }
@@ -1090,6 +1097,7 @@ private fun SnapshotStatColumn(
 private fun ListingUnitCard(
     unit: ListingUnit,
     inferredDeal: RealTxListingMatcher.InferredUnitDeal? = null,
+    verifiedStatus: RealTxVerificationEngine.VerificationStatus? = null,
     onClick: () -> Unit
 ) {
     // 카드 본문은 세대의 대표 광고(최저 호가) 기준으로 표시
@@ -1175,16 +1183,26 @@ private fun ListingUnitCard(
                         "▲ $fmt"
                     }
                 }
+                val isVerifiedHit = verifiedStatus == RealTxVerificationEngine.VerificationStatus.VERIFIED_PRIMARY_HIT ||
+                    verifiedStatus == RealTxVerificationEngine.VerificationStatus.VERIFIED_ALT_HIT ||
+                    verifiedStatus == RealTxVerificationEngine.VerificationStatus.REGISTERED_DONG_MATCH
+                val bannerColor = if (isVerifiedHit) NaverGreen else tradeColor
+                val prefixLabel = when (verifiedStatus) {
+                    RealTxVerificationEngine.VerificationStatus.VERIFIED_PRIMARY_HIT -> "실거래 등기 검증 · 추론 적중"
+                    RealTxVerificationEngine.VerificationStatus.VERIFIED_ALT_HIT -> "실거래 등기 검증 · 후보 적중"
+                    RealTxVerificationEngine.VerificationStatus.REGISTERED_DONG_MATCH -> "실거래 등기 동 일치"
+                    else -> "실거래 ${inferredDeal.confidence.label}"
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = tradeColor.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, tradeColor.copy(alpha = 0.30f)),
+                    color = bannerColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.30f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "실거래 ${inferredDeal.confidence.label} · ${tx.formattedPrice} (${tx.formattedDate} 계약 · $gapText)",
+                        text = "$prefixLabel · ${tx.formattedPrice} (${tx.formattedDate} 계약 · $gapText)",
                         style = MaterialTheme.typography.labelSmall,
-                        color = tradeColor,
+                        color = bannerColor,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
@@ -1499,11 +1517,13 @@ private fun DailyTrendsTab(snapshots: List<DailySnapshotEntity>) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RealTransactionsTab(
     transactions: List<RealTransactionEntity>,
     tradeCounts: Map<String, Int>,
     matchingByTxKey: Map<String, RealTxListingMatcher.RealTxMatchResult>,
+    verificationReport: RealTxVerificationEngine.VerificationReport,
     selectedTradeType: String,
     hasSelectedAreas: Boolean,
     areaLabel: String,
@@ -1518,6 +1538,9 @@ private fun RealTransactionsTab(
 ) {
     val summary = remember(transactions, selectedTradeType) {
         RealTransactionSummary.summarize(transactions, selectedTradeType)
+    }
+    val verificationStats = remember(transactions, verificationReport) {
+        verificationReport.summarize(transactions)
     }
     val latestAccent = when (summary.effectiveTradeTypeCode) {
         "B1" -> LeaseTeal
@@ -1562,7 +1585,11 @@ private fun RealTransactionsTab(
                                 .padding(end = 8.dp)
                         )
                         Text(
-                            text = "총 ${transactions.size}건 등록",
+                            text = if (verificationStats.cancelledCount > 0) {
+                                "유효 ${verificationStats.validCount}건 · 취소 ${verificationStats.cancelledCount}건"
+                            } else {
+                                "총 ${verificationStats.validCount}건 등록"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = latestAccent,
                             fontWeight = FontWeight.Bold
@@ -1638,13 +1665,57 @@ private fun RealTransactionsTab(
                             }
                         }
                     }
+
+                    if (verificationStats.registeredSaleCount > 0 || verificationStats.auditedCount > 0) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = NaverGreen.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, NaverGreen.copy(alpha = 0.24f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (verificationStats.registeredSaleCount > 0) {
+                                    Text(
+                                        text = "소유권 이전 등기 확인 ${verificationStats.registeredSaleCount}건 (동·등기일 공개)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NaverGreen,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (verificationStats.auditedCount > 0) {
+                                    val altText = if (verificationStats.altHitCount > 0) {
+                                        " · 차순위 적중 ${verificationStats.altHitCount}건"
+                                    } else {
+                                        ""
+                                    }
+                                    val missText = if (verificationStats.missCount > 0) {
+                                        " · 불일치 ${verificationStats.missCount}건"
+                                    } else {
+                                        ""
+                                    }
+                                    Text(
+                                        text = "등기 전 매물 추론 검증 ${verificationStats.auditedCount}건 · " +
+                                            "1순위 적중 ${verificationStats.primaryHitCount}건$altText$missText " +
+                                            "(1순위 적중률 ${verificationStats.primaryHitRatePercent}%)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
         // 2. 실거래 전용 거래유형 필터 칩
         item {
-            val totalInScope = tradeCounts["ALL"] ?: transactions.size
+            val totalInScope = tradeCounts["ALL"] ?: verificationStats.validCount
             val dealCnt = tradeCounts["A1"] ?: 0
             val leaseCnt = tradeCounts["B1"] ?: 0
             val rentCnt = tradeCounts["B2"] ?: 0
@@ -1713,12 +1784,30 @@ private fun RealTransactionsTab(
                     "B1" -> LeaseTeal
                     else -> RentOrange
                 }
-                val matchResult = matchingByTxKey[RealTxListingMatcher.transactionKey(tx)]
+                val txKey = RealTxListingMatcher.transactionKey(tx)
+                val matchResult = matchingByTxKey[txKey]
+                val insight = verificationReport.byTxKey[txKey]
+                val hoEstimate = insight?.hoEstimate
+                val dongAndHoLabel = buildString {
+                    if (tx.buildingName.isNotBlank()) {
+                        append(tx.buildingName)
+                        val ho = hoEstimate?.compactLabel().orEmpty()
+                        if (ho.isNotBlank()) {
+                            if (hoEstimate?.exactHo != null) append(" $ho") else append(" · $ho")
+                        }
+                    }
+                }
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (tx.isCancelled) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
                     Column(
@@ -1732,49 +1821,89 @@ private fun RealTransactionsTab(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     Surface(
                                         shape = RoundedCornerShape(4.dp),
-                                        color = accent.copy(alpha = 0.12f)
+                                        color = accent.copy(alpha = if (tx.isCancelled) 0.08f else 0.12f)
                                     ) {
                                         Text(
                                             text = tx.tradeTypeName,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = accent,
+                                            color = if (tx.isCancelled) MaterialTheme.colorScheme.onSurfaceVariant else accent,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    if (tx.buildingName.isNotBlank()) {
+
+                                    if (tx.isCancelled) {
                                         Surface(
                                             shape = RoundedCornerShape(4.dp),
-                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
                                         ) {
                                             Text(
-                                                text = tx.buildingName,
+                                                text = "거래취소",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                    } else if (tx.isRegistered) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = NaverGreen.copy(alpha = 0.15f)
+                                        ) {
+                                            Text(
+                                                text = "등기",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NaverGreen,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
+
+                                    if (dongAndHoLabel.isNotBlank()) {
+                                        val isExactHoHighlighted = !tx.isCancelled && hoEstimate?.exactHo != null
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = if (isExactHoHighlighted) {
+                                                NaverGreen.copy(alpha = 0.11f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            }
+                                        ) {
+                                            Text(
+                                                text = dongAndHoLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isExactHoHighlighted) {
+                                                    NaverGreen
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+
                                     Text(
                                         text = "${tx.areaName} · ${tx.floor}",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (tx.isCancelled) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    // 거래 방식(중개거래·직거래 등)은 값이 있을 때만 덧붙입니다.
-                                    text = if (tx.tradeTypeDetail.isNotBlank()) {
-                                        "계약일: ${tx.formattedDate} (${tx.tradeTypeDetail})"
-                                    } else {
-                                        "계약일: ${tx.formattedDate}"
-                                    },
+                                    text = formatRealTxSubtitle(tx),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1784,13 +1913,15 @@ private fun RealTransactionsTab(
                                 text = tx.formattedPrice,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = accent
+                                color = if (tx.isCancelled) MaterialTheme.colorScheme.onSurfaceVariant else accent,
+                                textDecoration = if (tx.isCancelled) TextDecoration.LineThrough else TextDecoration.None
                             )
                         }
 
-                        if (matchResult != null) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            InferredMatchedListingBanner(
+                        if (!tx.isCancelled) {
+                            TxVerificationAndMatchBanner(
+                                tx = tx,
+                                insight = insight,
                                 matchResult = matchResult,
                                 accent = accent,
                                 onSelectCandidate = onOpenMatchedUnitHistory
@@ -1798,6 +1929,191 @@ private fun RealTransactionsTab(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun formatRealTxSubtitle(tx: RealTransactionEntity): String {
+    val parts = mutableListOf<String>()
+    parts.add("계약일: ${tx.formattedDate}")
+    if (tx.isCancelled && tx.cancelDate.isNotBlank()) {
+        parts.add("해제일: ${tx.cancelDate}")
+    } else if (!tx.isCancelled && tx.registrationDate.isNotBlank()) {
+        parts.add("등기일: ${tx.registrationDate}")
+    }
+    if (tx.tradeTypeDetail.isNotBlank()) {
+        parts.add(tx.tradeTypeDetail)
+    }
+    val nonIndividualParties = buildList {
+        if (tx.buyerType.isNotBlank() && tx.buyerType != "개인") add("매수:${tx.buyerType}")
+        if (tx.sellerType.isNotBlank() && tx.sellerType != "개인") add("매도:${tx.sellerType}")
+    }
+    if (nonIndividualParties.isNotEmpty()) {
+        parts.add(nonIndividualParties.joinToString("/"))
+    }
+    return parts.joinToString(" · ")
+}
+
+@Composable
+private fun TxVerificationAndMatchBanner(
+    tx: RealTransactionEntity,
+    insight: RealTxVerificationEngine.TxVerificationInsight?,
+    matchResult: RealTxListingMatcher.RealTxMatchResult?,
+    accent: Color,
+    onSelectCandidate: (ListingUnit) -> Unit
+) {
+    val status = insight?.status ?: RealTxVerificationEngine.VerificationStatus.NONE
+    when (status) {
+        RealTxVerificationEngine.VerificationStatus.VERIFIED_PRIMARY_HIT -> {
+            Spacer(modifier = Modifier.height(8.dp))
+            val livePrimary = insight?.liveMatch?.primary ?: matchResult?.primary
+            VerifiedBannerRow(
+                badgeText = status.badgeLabel,
+                bodyText = livePrimary?.let {
+                    "${it.describeUnit()} · ${it.describeStatusAndAsk()} (${it.describePriceGap()})"
+                } ?: insight?.describePinnedPrediction().orEmpty(),
+                badgeColor = NaverGreen,
+                onClick = livePrimary?.let { cand -> { onSelectCandidate(cand.unit) } }
+            )
+        }
+
+        RealTxVerificationEngine.VerificationStatus.VERIFIED_ALT_HIT -> {
+            Spacer(modifier = Modifier.height(8.dp))
+            val livePrimary = insight?.liveMatch?.primary ?: matchResult?.primary
+            val priorPrimaryDong = insight?.pinnedInference?.primaryDong.orEmpty()
+            val alt = insight?.matchedPinnedAlternative
+            val altSummary = livePrimary?.let {
+                "${it.describeUnit()} · ${it.describeStatusAndAsk()} (${it.describePriceGap()})"
+            } ?: alt?.let {
+                val closeShort = it.statusDate.takeLast(5).replace("-", ".")
+                "${it.dong} ${it.floorInfo}층 · $closeShort 종료 · 호가 ${PriceParser.formatManwon(it.askPriceManwon)}"
+            }.orEmpty()
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                VerifiedBannerRow(
+                    badgeText = status.badgeLabel,
+                    bodyText = altSummary,
+                    badgeColor = NaverGreen,
+                    onClick = livePrimary?.let { cand -> { onSelectCandidate(cand.unit) } }
+                )
+                if (priorPrimaryDong.isNotBlank()) {
+                    Text(
+                        text = "등기 전 1순위 추론($priorPrimaryDong) 대신 함께 기록된 차순위 후보(${tx.buildingName})가 실제 등기 동과 일치",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        RealTxVerificationEngine.VerificationStatus.VERIFIED_MISS -> {
+            Spacer(modifier = Modifier.height(8.dp))
+            val livePrimary = insight?.liveMatch?.primary ?: matchResult?.primary
+            val missReason = if (livePrimary == null) " (광고 미노출 거래 추정)" else ""
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                VerifiedBannerRow(
+                    badgeText = status.badgeLabel,
+                    bodyText = "등기 전 추론: ${insight?.describePinnedPrediction().orEmpty()} → 실제 등기 ${tx.buildingName}$missReason",
+                    badgeColor = RelistOrange,
+                    onClick = null
+                )
+                if (livePrimary != null) {
+                    VerifiedBannerRow(
+                        badgeText = "실제 등기 동 매물",
+                        bodyText = "${livePrimary.describeUnit()} · ${livePrimary.describeStatusAndAsk()} (${livePrimary.describePriceGap()})",
+                        badgeColor = accent,
+                        onClick = { onSelectCandidate(livePrimary.unit) }
+                    )
+                }
+            }
+        }
+
+        RealTxVerificationEngine.VerificationStatus.REGISTERED_DONG_MATCH -> {
+            val livePrimary = insight?.liveMatch?.primary ?: matchResult?.primary
+            if (livePrimary != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                VerifiedBannerRow(
+                    badgeText = status.badgeLabel,
+                    bodyText = "${livePrimary.describeUnit()} · ${livePrimary.describeStatusAndAsk()} (${livePrimary.describePriceGap()})",
+                    badgeColor = accent,
+                    onClick = { onSelectCandidate(livePrimary.unit) }
+                )
+            }
+        }
+
+        RealTxVerificationEngine.VerificationStatus.UNVERIFIED_INFERRED,
+        RealTxVerificationEngine.VerificationStatus.NONE -> {
+            if (matchResult != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                InferredMatchedListingBanner(
+                    matchResult = matchResult,
+                    accent = accent,
+                    onSelectCandidate = onSelectCandidate
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerifiedBannerRow(
+    badgeText: String,
+    bodyText: String,
+    badgeColor: Color,
+    onClick: (() -> Unit)?
+) {
+    val modifier = if (onClick != null) {
+        Modifier.fillMaxWidth().clickable { onClick() }
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = badgeColor.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.26f)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = badgeColor.copy(alpha = 0.18f)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeColor,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = bodyText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = if (onClick != null) 1 else 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (onClick != null) {
+                Text(
+                    text = "이력 보기",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = badgeColor,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -1817,56 +2133,12 @@ private fun InferredMatchedListingBanner(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = badgeColor.copy(alpha = 0.09f),
-            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.25f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onSelectCandidate(primary.unit) }
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = badgeColor.copy(alpha = 0.18f)
-                    ) {
-                        Text(
-                            text = "매물 ${primary.confidence.label}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeColor,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "${primary.describeUnit()} · ${primary.describeStatusAndAsk()} (${primary.describePriceGap()})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Text(
-                    text = "이력 보기",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = badgeColor,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
+        VerifiedBannerRow(
+            badgeText = "매물 ${primary.confidence.label}",
+            bodyText = "${primary.describeUnit()} · ${primary.describeStatusAndAsk()} (${primary.describePriceGap()})",
+            badgeColor = badgeColor,
+            onClick = { onSelectCandidate(primary.unit) }
+        )
 
         if (matchResult.alternatives.isNotEmpty()) {
             Row(

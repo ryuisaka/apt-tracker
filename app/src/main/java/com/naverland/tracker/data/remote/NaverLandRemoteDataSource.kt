@@ -31,7 +31,8 @@ import java.util.concurrent.TimeUnit
  */
 class NaverLandRemoteDataSource(
     private val syncPreferences: SyncPreferences,
-    private val sessionBridge: NaverLandSessionBridge
+    private val sessionBridge: NaverLandSessionBridge,
+    private val molitDataSource: MolitAptTradeRemoteDataSource = MolitAptTradeRemoteDataSource(syncPreferences)
 ) {
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -58,11 +59,15 @@ class NaverLandRemoteDataSource(
 
     /**
      * @param includeReference true 이면 실거래가·공시가격도 수집합니다(요청 수가 많아 하루 1회 정도만 권장).
+     * @param existingRealTransactions 이미 DB 에 저장된 실거래 내역(국토부 과거 등기·상세 데이터 승계 및 조회 월 최적화용)
+     * @param forceFullMolit 수동 "다시 받기" 등으로 국토부 상세 데이터를 전체 대상 기간에 대해 다시 조회할지 여부
      * @throws NaverFetchException 개요 또는 매물 목록을 온전히 수집하지 못한 경우
      */
     suspend fun fetchComplexBundle(
         complexNo: String,
-        includeReference: Boolean
+        includeReference: Boolean,
+        existingRealTransactions: List<com.naverland.tracker.data.local.entity.RealTransactionEntity> = emptyList(),
+        forceFullMolit: Boolean = false
     ): ComplexRemoteBundle = withContext(Dispatchers.IO) {
         val referer = "$BASE_URL/complexes/$complexNo"
 
@@ -78,7 +83,15 @@ class NaverLandRemoteDataSource(
             )
         }
 
-        val realTransactions = fetchReference("실거래가") { fetchRealTransactions(complexNo, overview, referer) }
+        val realTransactions = fetchReference("실거래가") {
+            fetchRealTransactions(
+                complexNo = complexNo,
+                overview = overview,
+                referer = referer,
+                existingRealTransactions = existingRealTransactions,
+                forceFullMolit = forceFullMolit
+            )
+        }
         val officialPrices = fetchReference("공시가격") { fetchOfficialPrices(complexNo, overview, referer) }
 
         ComplexRemoteBundle(
@@ -136,20 +149,66 @@ class NaverLandRemoteDataSource(
             referer = referer,
             complexNoForSession = complexNo
         )
-        val overview = NaverLandResponseParser.parseOverview(complexNo, json)
-        if (overview.cortarAddress.isNotBlank()) return overview
+        var overview = NaverLandResponseParser.parseOverview(complexNo, json)
 
-        // 개요 응답에 주소가 없으면 상세 API에서 보강 (실패해도 개요 자체는 유효)
-        val address = optional {
-            NaverLandResponseParser.parseDetailAddress(
-                getJson(
-                    url = "$BASE_URL/api/complexes/$complexNo?sameAddressGroup=false",
-                    referer = referer,
-                    complexNoForSession = complexNo
+        // 개요 응답에 주소·법정동코드(cortarNo)·지번(detailAddress) 중 하나라도 비어 있으면 상세 API에서 보강
+        if (overview.cortarAddress.isBlank() || overview.cortarNo.isBlank() || overview.detailAddress.isBlank()) {
+            val meta = optional {
+                NaverLandResponseParser.parseComplexDetailMeta(
+                    getJson(
+                        url = "$BASE_URL/api/complexes/$complexNo?sameAddressGroup=false",
+                        referer = referer,
+                        complexNoForSession = complexNo
+                    )
                 )
-            )
+            }
+            if (meta != null) {
+                overview = overview.copy(
+                    cortarAddress = overview.cortarAddress.ifBlank { meta.cortarAddress },
+                    cortarNo = overview.cortarNo.ifBlank { meta.cortarNo },
+                    detailAddress = overview.detailAddress.ifBlank { meta.detailAddress },
+                    roadAddress = overview.roadAddress.ifBlank { meta.roadAddress }
+                )
+            }
         }
-        return if (address.isNullOrBlank()) overview else overview.copy(cortarAddress = address)
+
+        // 상세 API에도 cortarNo 가 없으면서 내장 법정동 사전으로도 풀리지 않는 신설·개편 행정구역은
+        // 네이버 지역 트리(/api/regions/list)에서 실시간 10자리 법정동코드를 찾아 보강합니다.
+        if (overview.cortarNo.isBlank() &&
+            overview.cortarAddress.isNotBlank() &&
+            com.naverland.tracker.util.KoreanLawdCodeResolver.resolve("", overview.cortarAddress) == null
+        ) {
+            val resolvedCode = optional { resolveCortarNoFromRegions(overview.cortarAddress, referer, complexNo) }
+            if (!resolvedCode.isNullOrBlank()) {
+                overview = overview.copy(cortarNo = resolvedCode)
+            }
+        }
+        return overview
+    }
+
+    private suspend fun resolveCortarNoFromRegions(
+        address: String,
+        referer: String,
+        complexNo: String
+    ): String? {
+        val tokens = address.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (tokens.size < 2) return null
+
+        var currentCode = "0000000000"
+        var lastMatched = ""
+        for (token in tokens.take(4)) {
+            if (token.any { it.isDigit() } && !token.endsWith("동") && !token.endsWith("가")) break
+            val regions = NaverLandResponseParser.parseRegionList(
+                getJson("$BASE_URL/api/regions/list?cortarNo=$currentCode", referer, complexNo)
+            )
+            val hit = regions.firstOrNull { reg ->
+                reg.cortarName == token ||
+                    (token.length >= 2 && reg.cortarName.startsWith(token.take(2)))
+            } ?: break
+            currentCode = hit.cortarNo
+            lastMatched = hit.cortarNo
+        }
+        return lastMatched.takeIf { it.length >= 5 }
     }
 
     /**
@@ -225,10 +284,98 @@ class NaverLandRemoteDataSource(
     private suspend fun fetchRealTransactions(
         complexNo: String,
         overview: RemoteComplexOverview,
-        referer: String
+        referer: String,
+        existingRealTransactions: List<com.naverland.tracker.data.local.entity.RealTransactionEntity> = emptyList(),
+        forceFullMolit: Boolean = false
     ): Fetched<RemoteRealTransactionItem> {
         val tradeTypes = listOf("A1" to "매매", "B1" to "전세", "B2" to "월세")
-        return fetchRealTransactionsInternal(complexNo, overview.pyeongList, tradeTypes, referer)
+        val naverFetched = fetchRealTransactionsInternal(complexNo, overview.pyeongList, tradeTypes, referer)
+        if (naverFetched.items.isEmpty()) return naverFetched
+
+        if (!molitDataSource.hasApiKey()) {
+            val carried = MolitTransactionEnricher.enrich(
+                overview = overview,
+                naverTransactions = naverFetched.items,
+                molitByMonth = emptyMap(),
+                existingDbTransactions = existingRealTransactions
+            )
+            return Fetched(carried.items, naverFetched.responseShape, naverFetched.note)
+        }
+
+        val region = com.naverland.tracker.util.KoreanLawdCodeResolver.resolve(
+            cortarNo = overview.cortarNo,
+            cortarAddress = overview.cortarAddress
+        )
+        if (region == null) {
+            val carried = MolitTransactionEnricher.enrich(
+                overview = overview,
+                naverTransactions = naverFetched.items,
+                molitByMonth = emptyMap(),
+                existingDbTransactions = existingRealTransactions
+            )
+            return Fetched(
+                items = carried.items,
+                responseShape = naverFetched.responseShape,
+                note = "법정동코드 미확인으로 국토부 등기 조회 생략"
+            )
+        }
+
+        val todayYm = java.time.YearMonth.now(java.time.ZoneId.of("Asia/Seoul"))
+        val targetMonths = MolitTransactionEnricher.selectTargetMonths(
+            naverTransactions = naverFetched.items,
+            existingDbTransactions = existingRealTransactions,
+            todayYearMonth = todayYm,
+            forceFullRefresh = forceFullMolit
+        )
+        if (targetMonths.isEmpty()) {
+            val carried = MolitTransactionEnricher.enrich(
+                overview = overview,
+                naverTransactions = naverFetched.items,
+                molitByMonth = emptyMap(),
+                existingDbTransactions = existingRealTransactions
+            )
+            val regCnt = carried.registeredCount
+            val note = if (regCnt > 0) "국토부 등기 ${regCnt}건 확인" else ""
+            return Fetched(carried.items, naverFetched.responseShape, note)
+        }
+
+        return try {
+            val molitByMonth = molitDataSource.fetchTradesForMonths(region.lawdCd, targetMonths)
+            val enriched = MolitTransactionEnricher.enrich(
+                overview = overview,
+                naverTransactions = naverFetched.items,
+                molitByMonth = molitByMonth,
+                existingDbTransactions = existingRealTransactions
+            )
+            val noteParts = mutableListOf<String>()
+            if (enriched.registeredCount > 0) {
+                noteParts.add("국토부 등기 ${enriched.registeredCount}건 확인")
+            } else if (enriched.matchedCount > 0) {
+                noteParts.add("국토부 상세 ${enriched.matchedCount}건 연동")
+            } else {
+                noteParts.add("국토부 조회 완료")
+            }
+            if (enriched.addedCancelledCount > 0) {
+                noteParts.add("취소 ${enriched.addedCancelledCount}건 보강")
+            }
+            Fetched(
+                items = enriched.items,
+                responseShape = naverFetched.responseShape,
+                note = noteParts.joinToString(" · ")
+            )
+        } catch (e: MolitAptTradeParser.MolitApiException) {
+            val carried = MolitTransactionEnricher.enrich(
+                overview = overview,
+                naverTransactions = naverFetched.items,
+                molitByMonth = emptyMap(),
+                existingDbTransactions = existingRealTransactions
+            )
+            Fetched(
+                items = carried.items,
+                responseShape = naverFetched.responseShape,
+                note = e.message
+            )
+        }
     }
 
     private suspend fun fetchRealTransactionsInternal(

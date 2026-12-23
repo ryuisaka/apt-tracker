@@ -123,7 +123,7 @@ object RealTxListingMatcher {
 
     fun transactionKey(tx: RealTransactionEntity): String {
         if (tx.id > 0L) return "ID_${tx.id}"
-        return "${tx.tradeTypeCode}|${tx.areaNo}|${tx.areaName}|${tx.formattedDate}|${tx.floor}|${tx.dealPriceManwon}|${tx.monthlyRentManwon}"
+        return "${tx.tradeTypeCode}|${tx.areaNo}|${tx.areaName}|${tx.buildingName}|${tx.formattedDate}|${tx.floor}|${tx.dealPriceManwon}|${tx.monthlyRentManwon}|${tx.isCancelled}"
     }
 
     fun matchAll(
@@ -166,6 +166,7 @@ object RealTxListingMatcher {
 
         for (txIdx in transactions.indices) {
             val tx = transactions[txIdx]
+            if (tx.isCancelled) continue
             val txDate = parseTxDate(tx) ?: continue
             val txFloorSpec = ArticleIdentityMatcher.parseFloorSpec(tx.floor)
             val txFloor = txFloorSpec.exactFloorNumber ?: continue
@@ -858,13 +859,42 @@ object RealTxListingMatcher {
     }
 
     /**
+     * 공시가격 테이블의 (동, 호수, 평형) 세대 지도를 이용해
+     * 등기 완료로 확정된 `(동, 층, 세부 타입)`에 실제 존재하는 호수 목록(오름차순, 예: `["301호"]` 또는 `["301호", "304호"]`)을 역산합니다.
+     */
+    fun resolveHoCandidates(
+        buildingName: String,
+        floorText: String,
+        areaNo: String,
+        areaName: String,
+        officialPrices: List<OfficialPriceEntity>,
+        pyeongs: List<ComplexPyeongInfo>
+    ): List<String> {
+        val dong = DetailFilterMatcher.normalizeDong(buildingName)
+        if (dong.isEmpty() || officialPrices.isEmpty()) return emptyList()
+        val floor = ArticleIdentityMatcher.parseFloorSpec(floorText).exactFloorNumber ?: return emptyList()
+        val areaKey = resolveCanonicalAreaKey(areaNo, areaName, pyeongs)
+        if (areaKey.isEmpty()) return emptyList()
+
+        val index = DongFloorAreaIndex.build(officialPrices, pyeongs)
+        return index.hoCandidates(dong, floor, areaKey)
+    }
+
+    internal fun canonicalAreaKey(
+        areaNo: String,
+        areaName: String,
+        pyeongs: List<ComplexPyeongInfo>
+    ): String = resolveCanonicalAreaKey(areaNo, areaName, pyeongs)
+
+    /**
      * 공시가격의 동·호수(예: 104동 1502호 → 15층) 데이터를 활용해
-     * 특정 동·층에 해당 평형 타입이 실제로 존재하는지 및 몇 세대가 존재하는지 검증합니다.
+     * 특정 동·층에 해당 평형 타입이 실제로 존재하는지 및 몇 세대(어떤 호수)가 존재하는지 검증합니다.
      */
     private class DongFloorAreaIndex private constructor(
         private val dongsByFloorAndArea: Map<String, Set<String>>,
         private val hoSetByDongFloorArea: Map<String, Set<String>>,
-        private val coveredDongs: Set<String>
+        private val coveredDongs: Set<String>,
+        private val hoIndexedDongs: Set<String>
     ) {
         fun isPossible(normalizedDong: String, floor: Int, canonicalAreaKey: String): Boolean {
             if (canonicalAreaKey.isEmpty() || normalizedDong !in coveredDongs) return true
@@ -878,6 +908,14 @@ object RealTxListingMatcher {
             return hoSetByDongFloorArea["$normalizedDong|$floor|$canonicalAreaKey"]?.size ?: 0
         }
 
+        fun hoCandidates(normalizedDong: String, floor: Int, canonicalAreaKey: String): List<String> {
+            if (canonicalAreaKey.isEmpty() || normalizedDong !in hoIndexedDongs) return emptyList()
+            val rawHos = hoSetByDongFloorArea["$normalizedDong|$floor|$canonicalAreaKey"] ?: return emptyList()
+            return rawHos
+                .sortedWith(compareBy<String> { it.toIntOrNull() ?: Int.MAX_VALUE }.thenBy { it })
+                .map { "${it}호" }
+        }
+
         fun structureBonus(normalizedDong: String, floor: Int, canonicalAreaKey: String): Int {
             if (canonicalAreaKey.isEmpty()) return 0
             val validDongs = dongsByFloorAndArea["$floor|$canonicalAreaKey"] ?: return 0
@@ -886,13 +924,15 @@ object RealTxListingMatcher {
         }
 
         companion object {
-            private val digitsRegex = Regex("""^\d{3,4}$""")
+            private val digitsRegex = Regex("""^\d{3,5}$""")
 
             fun build(
                 officialPrices: List<OfficialPriceEntity>,
                 pyeongs: List<ComplexPyeongInfo>
             ): DongFloorAreaIndex {
-                if (officialPrices.isEmpty()) return DongFloorAreaIndex(emptyMap(), emptyMap(), emptySet())
+                if (officialPrices.isEmpty()) {
+                    return DongFloorAreaIndex(emptyMap(), emptyMap(), emptySet(), emptySet())
+                }
 
                 val map = HashMap<String, MutableSet<String>>()
                 val hoMap = HashMap<String, MutableSet<String>>()
@@ -917,7 +957,8 @@ object RealTxListingMatcher {
                 }
 
                 val covered = dongDistinctHos.filterValues { it.size >= 5 }.keys
-                return DongFloorAreaIndex(map, hoMap, covered)
+                val hoIndexed = dongDistinctHos.filterValues { it.size >= 2 }.keys
+                return DongFloorAreaIndex(map, hoMap, covered, hoIndexed)
             }
         }
     }
