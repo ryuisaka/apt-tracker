@@ -7,13 +7,16 @@ import com.naverland.tracker.data.remote.dto.RemoteOfficialPriceItem
 import com.naverland.tracker.data.remote.dto.RemoteRealTransactionItem
 import com.naverland.tracker.data.remote.dto.SearchComplexItem
 import com.naverland.tracker.util.PriceParser
+import org.json.JSONArray
 import org.json.JSONObject
+import java.text.NumberFormat
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * 네이버 부동산 JSON 응답 → DTO 변환만 담당하는 순수 함수 모음.
- * 네트워크와 분리되어 있어 실제 응답 파일로 단위 테스트할 수 있습니다.
+ * 네이버페이 부동산(fin.land.naver.com/front-api/v1) 및 구 응답 JSON → DTO 변환 순수 함수 모음.
+ * 네트워크와 분리되어 있어 실제 응답 픽스처로 단위 테스트할 수 있습니다.
  * 필수 구조가 없으면 빈 값으로 넘기지 않고 [NaverFetchException] 을 던집니다.
  */
 object NaverLandResponseParser {
@@ -21,6 +24,19 @@ object NaverLandResponseParser {
     data class ArticlePage(
         val articles: List<RemoteArticleItem>,
         val hasMore: Boolean
+    )
+
+    data class FinArticlePage(
+        val articles: List<RemoteArticleItem>,
+        val hasNextPage: Boolean,
+        val seed: String,
+        val lastInfo: JSONArray?,
+        val totalCount: Int
+    )
+
+    data class FinRealPricePage(
+        val items: List<RemoteRealTransactionItem>,
+        val hasNextPage: Boolean
     )
 
     data class DongRef(val dongNo: String, val dongName: String)
@@ -578,4 +594,589 @@ object NaverLandResponseParser {
 
         return null
     }
+
+    // ---------------------------------------------------------------------------------------
+    // 네이버페이 부동산(fin.land.naver.com/front-api/v1) 응답 파서
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * fin.land front-api 공통 응답 봉투(`isSuccess`, `detailCode`, `message`)를 검증합니다.
+     * 실패 응답이면 [detailCode] 에 따라 적절한 [FetchFailureReason] 으로 [NaverFetchException] 을 던집니다.
+     */
+    fun checkFinEnvelope(json: JSONObject) {
+        if (!json.has("isSuccess") || json.optBoolean("isSuccess", true)) return
+        val detailCode = json.str("detailCode").trim()
+        val message = json.str("message").trim()
+        val upper = detailCode.uppercase(Locale.ROOT)
+        val reason = when {
+            upper.contains("TOO_MANY") || upper.contains("LIMIT") -> FetchFailureReason.RATE_LIMITED
+            upper.contains("NOT_FOUND") || upper.contains("NO_DATA") || upper.contains("EMPTY_COMPLEX") ->
+                FetchFailureReason.NOT_FOUND
+            upper.contains("UNAUTHORIZED") || upper.contains("FORBIDDEN") || upper.contains("AUTH") ->
+                FetchFailureReason.AUTH
+            else -> FetchFailureReason.INVALID_RESPONSE
+        }
+        val detail = listOf(detailCode, message)
+            .filter { it.isNotBlank() }
+            .joinToString(": ")
+            .ifBlank { "isSuccess=false" }
+        throw NaverFetchException(reason, detail)
+    }
+
+    /** `GET /front-api/v1/search/autocomplete/complexes` 응답 파싱 */
+    fun parseFinSearch(json: JSONObject): List<SearchComplexItem> {
+        checkFinEnvelope(json)
+        val resultObj = json.optJSONObject("result")
+        val arr = resultObj?.optJSONArray("list") ?: json.optJSONArray("list") ?: return emptyList()
+        val results = mutableListOf<SearchComplexItem>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val complexNo = item.str("complexNumber").trim()
+            if (complexNo.isBlank() || complexNo == "0") continue
+            if (results.any { it.complexNo == complexNo }) continue
+            results.add(
+                SearchComplexItem(
+                    complexNo = complexNo,
+                    complexName = item.str("complexName").ifBlank { item.str("name", "단지 $complexNo") }.trim(),
+                    cortarAddress = item.str("legalDivisionName").ifBlank { item.str("address", "") }.trim(),
+                    realEstateTypeName = mapFinRealEstateTypeName(
+                        item.str("type").ifBlank { item.str("realEstateTypeCode") }
+                    ),
+                    totalHouseholdCount = item.optInt("totalHouseholdNumber", item.optInt("totalHouseholdCount", 0)),
+                    totalDongCount = item.optInt("dongCount", item.optInt("totalDongCount", 0)),
+                    useApproveYmd = item.str("useApprovalDate").replace("-", "").replace(".", "").trim(),
+                    dealCount = item.optInt("dealCount", 0),
+                    leaseCount = item.optInt("leaseCount", 0),
+                    rentCount = item.optInt("rentCount", 0)
+                )
+            )
+        }
+        return results
+    }
+
+    /**
+     * `GET /front-api/v1/complex?complexNumber={no}` 와
+     * `GET /front-api/v1/complex/pyeongList?complexNumber={no}` 응답을 합쳐 단지 개요를 구성합니다.
+     */
+    fun parseFinOverview(
+        complexNo: String,
+        complexJson: JSONObject,
+        pyeongListJson: JSONObject?
+    ): RemoteComplexOverview {
+        checkFinEnvelope(complexJson)
+        val res = complexJson.optJSONObject("result")
+            ?: throw NaverFetchException(FetchFailureReason.NOT_FOUND, "단지번호 $complexNo")
+        val complexName = res.str("name").ifBlank { res.str("complexName") }.trim()
+        if (complexName.isBlank()) {
+            throw NaverFetchException(FetchFailureReason.NOT_FOUND, "단지번호 $complexNo")
+        }
+
+        val addrObj = res.optJSONObject("address")
+        val city = addrObj?.str("city")?.trim().orEmpty()
+        val division = addrObj?.str("division")?.trim().orEmpty()
+        val sector = addrObj?.str("sector")?.trim().orEmpty()
+        val jibun = addrObj?.str("jibun")?.trim().orEmpty()
+        val roadName = addrObj?.str("roadName")?.trim().orEmpty()
+        val legalDivisionNumber = addrObj?.str("legalDivisionNumber")?.trim().orEmpty()
+            .ifBlank { res.str("legalDivisionNumber").trim() }
+
+        val cityDiv = listOf(city, division).filter { it.isNotBlank() }.joinToString(" ")
+        val cortarAddress = when {
+            sector.isNotBlank() && city.isNotBlank() && sector.startsWith(city) -> sector
+            sector.isNotBlank() && division.isNotBlank() && sector.startsWith(division) ->
+                if (city.isNotBlank()) "$city $sector" else sector
+            sector.isNotBlank() ->
+                listOf(city, division, sector).filter { it.isNotBlank() }.distinct().joinToString(" ")
+            cityDiv.isNotBlank() -> cityDiv
+            else -> roadName
+        }.trim()
+
+        val pyeongs = mutableListOf<ComplexPyeongInfo>()
+        if (pyeongListJson != null) {
+            checkFinEnvelope(pyeongListJson)
+        }
+        val pyeongArr = pyeongListJson?.optJSONArray("result")
+            ?: pyeongListJson?.optJSONObject("result")?.optJSONArray("list")
+            ?: res.optJSONArray("pyeongList")
+        if (pyeongArr != null) {
+            for (i in 0 until pyeongArr.length()) {
+                val pObj = pyeongArr.optJSONObject(i) ?: continue
+                val areaNo = pObj.str("number")
+                    .ifBlank { pObj.str("pyeongTypeNumber") }
+                    .ifBlank { pObj.str("pyeongNo", "${i + 1}") }
+                    .trim()
+                val rawName = pObj.str("name").ifBlank { pObj.str("pyeongName") }.trim()
+                val supplyArea = firstPositiveDouble(
+                    pObj.optDouble("supplyArea", 0.0),
+                    pObj.optDouble("contractArea", 0.0),
+                    pObj.optDouble("supplyAreaDouble", 0.0)
+                )
+                val exclusiveArea = firstPositiveDouble(
+                    pObj.optDouble("exclusiveArea", 0.0),
+                    supplyArea * 0.75
+                )
+                pyeongs.add(
+                    ComplexPyeongInfo(
+                        areaNo = areaNo,
+                        areaName = if (rawName.isNotBlank()) "${rawName.removeSuffix("㎡")}㎡" else "${exclusiveArea.roundToInt()}㎡",
+                        supplyAreaDouble = supplyArea,
+                        exclusiveAreaDouble = exclusiveArea,
+                        pyeongText = "${(supplyArea / 3.3058).roundToInt()}평"
+                    )
+                )
+            }
+        }
+
+        val minSupplyArea = pyeongs.map { it.supplyAreaDouble }.filter { it > 0.0 }.minOrNull() ?: 0.0
+        val maxSupplyArea = pyeongs.map { it.supplyAreaDouble }.filter { it > 0.0 }.maxOrNull() ?: 0.0
+
+        return RemoteComplexOverview(
+            complexNo = complexNo,
+            complexName = complexName,
+            cortarAddress = cortarAddress,
+            cortarNo = legalDivisionNumber,
+            detailAddress = jibun,
+            roadAddress = roadName,
+            realEstateTypeName = mapFinRealEstateTypeName(
+                res.str("type").ifBlank { res.str("realEstateTypeCode") }
+            ),
+            totalHouseholdCount = res.optInt("totalHouseholdNumber", res.optInt("totalHouseholdCount", 0)),
+            totalDongCount = res.optInt("dongCount", res.optInt("totalDongCount", 0)),
+            useApproveYmd = res.str("useApprovalDate").replace("-", "").replace(".", "").trim(),
+            minSupplyArea = minSupplyArea,
+            maxSupplyArea = maxSupplyArea,
+            pyeongList = pyeongs
+        )
+    }
+
+    /**
+     * `POST /front-api/v1/complex/article/list` 응답 파싱.
+     *
+     * fin.land 매물 목록은 동일 매물 묶음을 `representativeArticleInfo` +
+     * `duplicatedArticleInfo.articleInfoList` 형태로 내려줍니다.
+     * 구 API(`sameAddressGroup=false`)와 동일하게 중개사별 개별 광고를 모두 펼쳐서 반환하고,
+     * `dongName`("101" → "101동")·방향("WS" → "남서향")·확인일("YYYY-MM-DD" → "YYYYMMDD")·금액(원 → 만원)을
+     * 기존 DB 스냅샷과 100% 연속되도록 정규화합니다.
+     */
+    fun parseFinArticlePage(json: JSONObject, overview: RemoteComplexOverview): FinArticlePage {
+        checkFinEnvelope(json)
+        val res = json.optJSONObject("result")
+            ?: throw NaverFetchException(FetchFailureReason.INVALID_RESPONSE, "매물 결과 없음")
+        val listArr = res.optJSONArray("list")
+            ?: if (res.has("totalCount") && res.optInt("totalCount", -1) == 0) {
+                JSONArray()
+            } else {
+                throw NaverFetchException(FetchFailureReason.INVALID_RESPONSE, "매물 목록 없음")
+            }
+
+        val articles = mutableListOf<RemoteArticleItem>()
+        val seenInPage = HashSet<String>()
+
+        for (i in 0 until listArr.length()) {
+            val entry = listArr.optJSONObject(i) ?: continue
+            val rep = entry.optJSONObject("representativeArticleInfo")
+            val dup = entry.optJSONObject("duplicatedArticleInfo")
+            val dupList = dup?.optJSONArray("articleInfoList")
+            val repPriceInfo = dup?.optJSONObject("representativePriceInfo")
+
+            val groupRealtorCount = dup?.optInt("realtorCount", 0)
+                ?.takeIf { it > 0 }
+                ?: (dupList?.length() ?: 0).coerceAtLeast(1)
+
+            val groupMembers = mutableListOf<Pair<JSONObject, JSONObject?>>()
+            if (rep != null) {
+                groupMembers.add(rep to null)
+            } else if (entry.str("articleNumber").isNotBlank() || entry.str("articleNo").isNotBlank()) {
+                groupMembers.add(entry to null)
+            }
+
+            if (dupList != null) {
+                for (d in 0 until dupList.length()) {
+                    val child = dupList.optJSONObject(d) ?: continue
+                    groupMembers.add(child to rep)
+                }
+            }
+
+            for ((obj, fallback) in groupMembers) {
+                val parsed = parseFinSingleArticle(
+                    obj = obj,
+                    fallback = fallback,
+                    overview = overview,
+                    groupRealtorCount = groupRealtorCount,
+                    repPriceInfo = repPriceInfo
+                ) ?: continue
+                if (seenInPage.add(parsed.articleNo)) {
+                    articles.add(parsed)
+                }
+            }
+        }
+
+        return FinArticlePage(
+            articles = articles,
+            hasNextPage = res.optBoolean("hasNextPage", false),
+            seed = res.str("seed").trim(),
+            lastInfo = res.optJSONArray("lastInfo"),
+            totalCount = res.optInt("totalCount", articles.size)
+        )
+    }
+
+    private fun parseFinSingleArticle(
+        obj: JSONObject,
+        fallback: JSONObject?,
+        overview: RemoteComplexOverview,
+        groupRealtorCount: Int,
+        repPriceInfo: JSONObject?
+    ): RemoteArticleItem? {
+        val articleNo = obj.str("articleNumber").ifBlank { obj.str("articleNo") }.trim()
+        if (articleNo.isBlank()) return null
+
+        val tradeTypeCode = obj.str("tradeType")
+            .ifBlank { fallback?.str("tradeType").orEmpty() }
+            .trim()
+            .uppercase(Locale.ROOT)
+        // 단기임대(B3) 등은 월세로 오분류되지 않도록 제외
+        if (tradeTypeCode !in SUPPORTED_FIN_TRADE_TYPES) return null
+
+        val tradeTypeName = when (tradeTypeCode) {
+            "A1" -> "매매"
+            "B1" -> "전세"
+            else -> "월세"
+        }
+
+        val spaceInfo = obj.optJSONObject("spaceInfo") ?: fallback?.optJSONObject("spaceInfo")
+        val areaNameRaw = spaceInfo?.str("nameType").orEmpty()
+            .ifBlank { spaceInfo?.str("pyeongName").orEmpty() }
+            .ifBlank { obj.str("pyeongName") }
+            .ifBlank { fallback?.str("pyeongName").orEmpty() }
+            .trim()
+        val rawSupplyArea = firstPositiveDouble(
+            spaceInfo?.optDouble("supplySpace", 0.0) ?: 0.0,
+            spaceInfo?.optDouble("contractSpace", 0.0) ?: 0.0,
+            spaceInfo?.optDouble("supplyArea", 0.0) ?: 0.0
+        )
+        val rawExclusiveArea = firstPositiveDouble(
+            spaceInfo?.optDouble("exclusiveSpace", 0.0) ?: 0.0,
+            spaceInfo?.optDouble("exclusiveArea", 0.0) ?: 0.0
+        )
+
+        val matchedPyeong = matchPyeongForArea(areaNameRaw, overview)
+            ?: (if (rawSupplyArea > 0.0) {
+                overview.pyeongList.minByOrNull { abs(it.supplyAreaDouble - rawSupplyArea) }
+                    ?.takeIf { abs(it.supplyAreaDouble - rawSupplyArea) < 2.0 }
+            } else null)
+            ?: (if (rawExclusiveArea > 0.0) {
+                overview.pyeongList.minByOrNull { abs(it.exclusiveAreaDouble - rawExclusiveArea) }
+                    ?.takeIf { abs(it.exclusiveAreaDouble - rawExclusiveArea) < 1.5 }
+            } else null)
+            ?: (if (rawSupplyArea > 0.0) {
+                overview.pyeongList.minByOrNull { abs(it.supplyAreaDouble - rawSupplyArea) }
+            } else null)
+
+        val supplyArea = if (rawSupplyArea > 0.0) rawSupplyArea else (matchedPyeong?.supplyAreaDouble ?: 0.0)
+        val exclusiveArea = if (rawExclusiveArea > 0.0) rawExclusiveArea else (matchedPyeong?.exclusiveAreaDouble ?: 0.0)
+
+        val dongRaw = obj.str("dongName")
+            .ifBlank { obj.str("buildingName") }
+            .ifBlank { fallback?.str("dongName").orEmpty() }
+            .ifBlank { fallback?.str("buildingName").orEmpty() }
+            .trim()
+        val normalizedDong = MolitAptTradeParser.normalizeDongName(dongRaw)
+
+        val detailObj = obj.optJSONObject("articleDetail") ?: fallback?.optJSONObject("articleDetail")
+        val floorInfo = detailObj?.str("floorInfo").orEmpty()
+            .ifBlank { obj.str("floorInfo") }
+            .ifBlank { fallback?.optJSONObject("articleDetail")?.str("floorInfo").orEmpty() }
+            .trim()
+        val directionRaw = detailObj?.str("direction").orEmpty()
+            .ifBlank { obj.str("direction") }
+            .ifBlank { fallback?.optJSONObject("articleDetail")?.str("direction").orEmpty() }
+            .trim()
+        val direction = normalizeFinDirection(directionRaw)
+        val featureDesc = detailObj?.str("articleFeatureDescription").orEmpty()
+            .ifBlank { detailObj?.str("articleFeatureDesc").orEmpty() }
+            .ifBlank { obj.str("articleFeatureDescription") }
+            .ifBlank { fallback?.optJSONObject("articleDetail")?.str("articleFeatureDescription").orEmpty() }
+            .trim()
+
+        val priceInfo = obj.optJSONObject("priceInfo") ?: fallback?.optJSONObject("priceInfo")
+        val dealWon = priceInfo?.optLong("dealPrice", 0L) ?: 0L
+        val warrantyWon = priceInfo?.optLong("warrantyPrice", 0L) ?: 0L
+        val rentWon = priceInfo?.optLong("rentPrice", 0L) ?: 0L
+
+        val primaryWon = when (tradeTypeCode) {
+            "A1" -> if (dealWon > 0L) dealWon else warrantyWon
+            else -> if (warrantyWon > 0L) warrantyWon else dealWon
+        }
+        val priceManwon = wonToManwon(primaryWon)
+        val rentPriceManwon = if (tradeTypeCode == "B2") wonToManwon(rentWon) else 0L
+
+        val dealOrWarrantPrc = if (priceManwon > 0L) PriceParser.formatManwon(priceManwon) else ""
+        val rentPrc = if (rentPriceManwon > 0L) formatRentManwon(rentPriceManwon) else ""
+
+        val bandObj = when (tradeTypeCode) {
+            "A1" -> repPriceInfo?.optJSONObject("dealPrice")
+            else -> repPriceInfo?.optJSONObject("warrantyPrice")
+        }
+        val minBandManwon = wonToManwon(bandObj?.optLong("minPrice", 0L) ?: 0L)
+        val maxBandManwon = wonToManwon(bandObj?.optLong("maxPrice", 0L) ?: 0L)
+        val sameAddrMinPrc = if (minBandManwon > 0L) PriceParser.formatManwon(minBandManwon) else dealOrWarrantPrc
+        val sameAddrMaxPrc = if (maxBandManwon > 0L) PriceParser.formatManwon(maxBandManwon) else dealOrWarrantPrc
+
+        val verificationInfo = obj.optJSONObject("verificationInfo") ?: fallback?.optJSONObject("verificationInfo")
+        val confirmYmd = verificationInfo?.str("articleConfirmDate").orEmpty()
+            .ifBlank { obj.str("articleConfirmYmd") }
+            .ifBlank { fallback?.optJSONObject("verificationInfo")?.str("articleConfirmDate").orEmpty() }
+            .replace("-", "")
+            .replace(".", "")
+            .trim()
+
+        val brokerInfo = obj.optJSONObject("brokerInfo") ?: fallback?.optJSONObject("brokerInfo")
+        val realtorName = brokerInfo?.str("brokerageName").orEmpty()
+            .ifBlank { brokerInfo?.str("realtorName").orEmpty() }
+            .ifBlank { obj.str("realtorName") }
+            .trim()
+
+        val tags = mutableListOf<String>()
+        val tagArr = obj.optJSONArray("tagList")
+            ?: detailObj?.optJSONArray("tagList")
+            ?: fallback?.optJSONArray("tagList")
+        if (tagArr != null) {
+            for (t in 0 until tagArr.length()) {
+                if (tagArr.isNull(t)) continue
+                val tag = tagArr.optString(t).trim()
+                if (tag.isNotBlank()) tags.add(tag)
+            }
+        }
+
+        val articleName = obj.str("articleName")
+            .ifBlank { fallback?.str("articleName").orEmpty() }
+            .ifBlank { overview.complexName }
+            .trim()
+
+        return RemoteArticleItem(
+            articleNo = articleNo,
+            articleName = articleName,
+            tradeTypeCode = tradeTypeCode,
+            tradeTypeName = tradeTypeName,
+            areaNo = matchedPyeong?.areaNo ?: areaNameRaw.ifBlank { "1" },
+            areaName = matchedPyeong?.areaName
+                ?: if (areaNameRaw.isNotBlank()) "${areaNameRaw.removeSuffix("㎡")}㎡" else "${exclusiveArea.roundToInt()}㎡",
+            supplyArea = supplyArea,
+            exclusiveArea = exclusiveArea,
+            buildingName = normalizedDong,
+            floorInfo = floorInfo,
+            direction = direction,
+            dealOrWarrantPrc = dealOrWarrantPrc,
+            priceManwon = priceManwon,
+            rentPrc = rentPrc,
+            rentPriceManwon = rentPriceManwon,
+            articleConfirmYmd = confirmYmd,
+            articleFeatureDesc = featureDesc,
+            tagList = tags,
+            realtorName = realtorName,
+            sameAddrCnt = groupRealtorCount,
+            sameAddrMaxPrc = sameAddrMaxPrc,
+            sameAddrMinPrc = sameAddrMinPrc
+        )
+    }
+
+    /**
+     * `GET /front-api/v1/complex/v2/pyeong/realPrice` 응답 파싱.
+     *
+     * 주의: fin.land 응답의 `registrationDate` 는 소유권 이전 등기일이 아니라 실거래 신고일이므로
+     * 등기일([RemoteRealTransactionItem.registrationDate])로 채우지 않고 비워 두어
+     * 국토부 상세 API([MolitTransactionEnricher])가 실제 등기일·동을 채우도록 합니다.
+     */
+    fun parseFinRealTransactions(
+        json: JSONObject,
+        pyeong: ComplexPyeongInfo,
+        tradeTypeCode: String,
+        tradeTypeName: String
+    ): FinRealPricePage {
+        checkFinEnvelope(json)
+        val res = json.optJSONObject("result") ?: return FinRealPricePage(emptyList(), false)
+        val arr = res.optJSONArray("list") ?: return FinRealPricePage(emptyList(), false)
+        val hasNextPage = res.optBoolean("hasNextPage", false)
+        val items = mutableListOf<RemoteRealTransactionItem>()
+
+        for (i in 0 until arr.length()) {
+            val pObj = arr.optJSONObject(i) ?: continue
+            val (tradeYear, tradeMonth, tradeDate) = parseIsoYmd(pObj.str("tradeDate")) ?: continue
+
+            val cancelDate = MolitAptTradeParser.normalizeMolitDate(
+                pObj.str("cancelDealDay").ifBlank { pObj.str("deleteDate") }
+            )
+            val isCancelled = pObj.optBoolean("isDelete", false) ||
+                pObj.str("deleteYn").equals("Y", ignoreCase = true) ||
+                cancelDate.isNotBlank()
+
+            val dealWon = pObj.optLong("dealPrice", 0L)
+            val depositWon = pObj.optLong("deposit", pObj.optLong("warrantyPrice", 0L))
+            val rentWon = pObj.optLong("monthlyRent", pObj.optLong("rentPrice", 0L))
+
+            val dealPriceManwon = when (tradeTypeCode) {
+                "A1" -> wonToManwon(if (dealWon > 0L) dealWon else depositWon)
+                else -> wonToManwon(if (depositWon > 0L) depositWon else dealWon)
+            }
+            val monthlyRentManwon = if (tradeTypeCode == "B2") wonToManwon(rentWon) else 0L
+            if (dealPriceManwon <= 0L && monthlyRentManwon <= 0L) continue
+
+            val formattedPrice = if (tradeTypeCode == "B2" && monthlyRentManwon > 0L) {
+                val depText = if (dealPriceManwon > 0L) PriceParser.formatManwon(dealPriceManwon) else "0"
+                "$depText/${formatRentManwon(monthlyRentManwon)}"
+            } else {
+                PriceParser.formatManwon(dealPriceManwon)
+            }
+
+            val floorRaw = pObj.str("floor").trim()
+            val floor = if (floorRaw.isNotBlank() && floorRaw != "0") {
+                "${floorRaw.removeSuffix("층")}층"
+            } else {
+                ""
+            }
+
+            val dongRaw = pObj.str("dongName")
+                .ifBlank { pObj.str("buildingName") }
+                .ifBlank { pObj.str("aptDong") }
+                .trim()
+
+            val dealDetail = pObj.str("tradeCategory")
+                .ifBlank { pObj.str("dealingGbn") }
+                .trim()
+                .takeIf { it.isNotEmpty() && it !in TRADE_TYPE_CODES }
+                .orEmpty()
+
+            items.add(
+                RemoteRealTransactionItem(
+                    tradeTypeCode = tradeTypeCode,
+                    tradeTypeName = tradeTypeName,
+                    areaNo = pyeong.areaNo,
+                    areaName = pyeong.areaName,
+                    exclusiveArea = pyeong.exclusiveAreaDouble,
+                    buildingName = MolitAptTradeParser.normalizeDongName(dongRaw),
+                    tradeYear = tradeYear,
+                    tradeMonth = tradeMonth,
+                    tradeDate = tradeDate,
+                    dealPriceManwon = dealPriceManwon,
+                    monthlyRentManwon = monthlyRentManwon,
+                    formattedPrice = formattedPrice,
+                    floor = floor,
+                    tradeTypeDetail = dealDetail,
+                    registrationDate = "",
+                    isCancelled = isCancelled,
+                    cancelDate = cancelDate,
+                    buyerType = pObj.str("buyerGbn").trim(),
+                    sellerType = pObj.str("slerGbn").trim()
+                )
+            )
+        }
+
+        return FinRealPricePage(items = items, hasNextPage = hasNextPage)
+    }
+
+    /** `GET /front-api/v1/complex/declaredValue/pyeongType` 응답 파싱 (평형별 공시가격 범위) */
+    fun parseFinDeclaredValue(
+        json: JSONObject,
+        pyeong: ComplexPyeongInfo
+    ): RemoteOfficialPriceItem? {
+        checkFinEnvelope(json)
+        val res = json.optJSONObject("result") ?: return null
+        val baseDate = res.str("baseDate").ifBlank { res.str("standardDate") }.trim()
+        val baseYear = baseDate.take(4).toIntOrNull()
+            ?: res.optInt("baseYear", res.optInt("stdYear", 0))
+        val minManwon = wonToManwon(res.optLong("minPrice", 0L))
+        val maxManwon = wonToManwon(res.optLong("maxPrice", 0L))
+        val primaryManwon = maxManwon.takeIf { it > 0L } ?: minManwon
+        if (primaryManwon <= 0L || baseYear <= 0) return null
+
+        val effectiveMin = if (minManwon > 0L) minManwon else primaryManwon
+        val effectiveMax = if (maxManwon > 0L) maxManwon else primaryManwon
+
+        return RemoteOfficialPriceItem(
+            baseYear = baseYear,
+            areaNo = pyeong.areaNo,
+            areaName = pyeong.areaName,
+            exclusiveArea = pyeong.exclusiveAreaDouble,
+            dongName = "단지 전체",
+            hoName = "최고가 기준",
+            officialPriceManwon = effectiveMax,
+            minOfficialPriceManwon = effectiveMin,
+            maxOfficialPriceManwon = effectiveMax,
+            formattedPrice = PriceParser.formatManwon(effectiveMax),
+            yoyChangeRate = 0.0
+        )
+    }
+
+    private val SUPPORTED_FIN_TRADE_TYPES = setOf("A1", "B1", "B2")
+
+    /** 원(Won) 단위 금액을 만원 단위로 반올림 변환합니다. */
+    internal fun wonToManwon(won: Long): Long {
+        if (won <= 0L) return 0L
+        return (won + 5_000L) / 10_000L
+    }
+
+    private fun formatRentManwon(manwon: Long): String {
+        if (manwon <= 0L) return ""
+        return NumberFormat.getNumberInstance(Locale.KOREA).format(manwon)
+    }
+
+    /** fin.land 영문 방향 코드("WS", "SS", "EE" 등)를 기존 한글 표기("남서향", "남향", "동향")로 변환 */
+    internal fun normalizeFinDirection(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return when (trimmed.uppercase(Locale.ROOT)) {
+            "EE", "E" -> "동향"
+            "WW", "W" -> "서향"
+            "SS", "S" -> "남향"
+            "NN", "N" -> "북향"
+            "SE", "ES" -> "남동향"
+            "SW", "WS" -> "남서향"
+            "NE", "EN" -> "북동향"
+            "NW", "WN" -> "북서향"
+            else -> trimmed
+        }
+    }
+
+    private fun mapFinRealEstateTypeName(code: String): String {
+        val trimmed = code.trim()
+        if (trimmed.isEmpty()) return "아파트"
+        return when (trimmed.uppercase(Locale.ROOT)) {
+            "A01", "APT" -> "아파트"
+            "A02", "OPST" -> "오피스텔"
+            "A04", "JGC" -> "재건축"
+            "A05", "VL" -> "연립"
+            "A06" -> "다세대"
+            "A07" -> "도시형생활주택"
+            "B01", "ABYG", "PRE" -> "아파트분양권"
+            "B02", "OBYG" -> "오피스텔분양권"
+            else -> trimmed
+        }
+    }
+
+    private fun parseIsoYmd(raw: String): Triple<Int, Int, Int>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val parts = trimmed.split('-', '.', '/').map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size >= 3) {
+            val y = parts[0].toIntOrNull() ?: return null
+            val m = parts[1].toIntOrNull() ?: return null
+            val d = parts[2].take(2).toIntOrNull() ?: return null
+            if (y >= 1900 && m in 1..12 && d in 1..31) {
+                return Triple(y, m, d)
+            }
+        }
+        val digits = trimmed.filter { it.isDigit() }
+        if (digits.length >= 8) {
+            val y = digits.substring(0, 4).toIntOrNull() ?: return null
+            val m = digits.substring(4, 6).toIntOrNull() ?: return null
+            val d = digits.substring(6, 8).toIntOrNull() ?: return null
+            if (y >= 1900 && m in 1..12 && d in 1..31) {
+                return Triple(y, m, d)
+            }
+        }
+        return null
+    }
+
+    private fun firstPositiveDouble(vararg values: Double): Double =
+        values.firstOrNull { !it.isNaN() && it > 0.0 } ?: 0.0
 }

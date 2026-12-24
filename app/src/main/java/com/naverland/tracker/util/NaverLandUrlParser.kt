@@ -1,13 +1,15 @@
 package com.naverland.tracker.util
 
 /**
- * 네이버 부동산 단지 URL 또는 단지 번호 입력 문자열에서 complexNo 등을 추출합니다.
- * 예: https://new.land.naver.com/complexes/162257?ms=2AAHrA,3zn7tj,17&a=APT:PRE:ABYG:JGC&e=RETAIL
+ * 네이버페이 부동산(fin.land.naver.com) 및 구 네이버 부동산(new.land.naver.com) URL 또는
+ * 단지 번호 입력 문자열에서 complexNo 등을 추출합니다.
+ * 예: https://fin.land.naver.com/complexes/162257
+ *     https://new.land.naver.com/complexes/162257?ms=...&a=APT:PRE:ABYG:JGC&e=RETAIL
  */
 object NaverLandUrlParser {
 
     private val COMPLEX_PATH_REGEX = Regex("""(?:complexes|complex/info)/(\d+)""")
-    private val COMPLEX_PARAM_REGEX = Regex("""[?&]complexNo=(\d+)""")
+    private val COMPLEX_PARAM_REGEX = Regex("""[?&](?:complexNo|complexNumber)=(\d+)""")
     private val DIGITS_ONLY_REGEX = Regex("""^\d{1,10}$""")
 
     data class ParsedComplexInput(
@@ -28,7 +30,7 @@ object NaverLandUrlParser {
             return ParsedComplexInput(complexNo = trimmed)
         }
 
-        // 2. URL 형태인 경우 (/complexes/162257 등)
+        // 2. URL 형태인 경우 (/complexes/162257, ?complexNo=..., ?complexNumber=... 등)
         val pathMatch = COMPLEX_PATH_REGEX.find(trimmed)
         val paramMatch = COMPLEX_PARAM_REGEX.find(trimmed)
         val extractedNo = pathMatch?.groupValues?.getOrNull(1)
@@ -55,9 +57,9 @@ object NaverLandUrlParser {
 
     fun buildComplexWebUrl(
         complexNo: String,
-        realEstateType: String = "APT:PRE:ABYG:JGC",
-        priceType: String = "RETAIL"
+        @Suppress("UNUSED_PARAMETER") realEstateType: String = "APT:PRE:ABYG:JGC",
+        @Suppress("UNUSED_PARAMETER") priceType: String = "RETAIL"
     ): String {
-        return "https://new.land.naver.com/complexes/$complexNo?a=$realEstateType&e=$priceType"
+        return "https://fin.land.naver.com/complexes/$complexNo"
     }
 }

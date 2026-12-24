@@ -27,6 +27,23 @@ class NaverLandParserAndCatalogTest {
     }
 
     @Test
+    fun parseFinLandComplexUrl_supportsPathAndComplexNumberParam() {
+        val finPathUrl = "https://fin.land.naver.com/complexes/162257?tab=article"
+        val parsedPath = NaverLandUrlParser.parseInput(finPathUrl)
+        assertEquals("162257", parsedPath.complexNo)
+        assertNull(parsedPath.searchKeyword)
+
+        val finQueryUrl = "https://fin.land.naver.com/map?complexNumber=104358&tradeType=A1"
+        val parsedQuery = NaverLandUrlParser.parseInput(finQueryUrl)
+        assertEquals("104358", parsedQuery.complexNo)
+
+        assertEquals(
+            "https://fin.land.naver.com/complexes/162257",
+            NaverLandUrlParser.buildComplexWebUrl("162257")
+        )
+    }
+
+    @Test
     fun parseDirectComplexNoAndKeyword_worksCorrectly() {
         val byNo = NaverLandUrlParser.parseInput("162257")
         assertEquals("162257", byNo.complexNo)

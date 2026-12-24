@@ -698,7 +698,7 @@ private fun AddComplexDialog(
                     },
                     placeholder = {
                         Text(
-                            "예: e편한세상구성역플랫폼시티 또는 https://new.land.naver.com/complexes/162257",
+                            "예: e편한세상구성역플랫폼시티 또는 https://fin.land.naver.com/complexes/162257",
                             style = MaterialTheme.typography.bodySmall
                         )
                     },

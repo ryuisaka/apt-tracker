@@ -10,24 +10,24 @@ import com.naverland.tracker.data.remote.dto.RemoteRealTransactionItem
 import com.naverland.tracker.data.remote.dto.SearchComplexItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.IOException
 import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 
 /**
- * 네이버 부동산(new.land.naver.com) 데이터 수집 클라이언트.
+ * 네이버페이 부동산(fin.land.naver.com/front-api/v1) 데이터 수집 클라이언트.
  *
  * 원칙:
  * - 수집 실패는 [NaverFetchException] 으로 전달합니다. 대체·샘플 데이터로 메우지 않습니다.
  * - 단지 개요와 매물 목록은 "전부 받았을 때만" 성공입니다. 일부만 받은 결과는 반환하지 않습니다.
  * - 실거래가·공시가격은 부가 정보이므로 실패 시 null(기존 데이터 유지)로 돌려줍니다.
+ * - 모든 fin.land front-api 호출은 [NaverLandSessionBridge.fetchInBrowser] 를 통해
+ *   실제 Chromium WebView 컨텍스트(TLS·쿠키·same-origin 헤더)에서 수행합니다.
  */
 class NaverLandRemoteDataSource(
     private val syncPreferences: SyncPreferences,
@@ -35,26 +35,13 @@ class NaverLandRemoteDataSource(
     private val molitDataSource: MolitAptTradeRemoteDataSource = MolitAptTradeRemoteDataSource(syncPreferences)
 ) {
 
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
-
-    private val sessionRefreshMutex = Mutex()
-
     suspend fun searchComplexes(keyword: String): List<SearchComplexItem> = withContext(Dispatchers.IO) {
         val trimmed = keyword.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()
 
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
-        val json = getJson(
-            url = "$BASE_URL/api/search?keyword=$encoded",
-            referer = "$BASE_URL/",
-            complexNoForSession = null
-        )
-        NaverLandResponseParser.parseSearch(json)
+        val json = getFinJson("/front-api/v1/search/autocomplete/complexes?keyword=$encoded&size=20&page=0")
+        NaverLandResponseParser.parseFinSearch(json)
     }
 
     /**
@@ -69,10 +56,8 @@ class NaverLandRemoteDataSource(
         existingRealTransactions: List<com.naverland.tracker.data.local.entity.RealTransactionEntity> = emptyList(),
         forceFullMolit: Boolean = false
     ): ComplexRemoteBundle = withContext(Dispatchers.IO) {
-        val referer = "$BASE_URL/complexes/$complexNo"
-
-        val overview = fetchOverview(complexNo, referer)
-        val articles = fetchAllArticles(complexNo, overview, referer)
+        val overview = fetchOverview(complexNo)
+        val articles = fetchAllArticles(complexNo, overview)
 
         if (!includeReference) {
             return@withContext ComplexRemoteBundle(
@@ -87,12 +72,11 @@ class NaverLandRemoteDataSource(
             fetchRealTransactions(
                 complexNo = complexNo,
                 overview = overview,
-                referer = referer,
                 existingRealTransactions = existingRealTransactions,
                 forceFullMolit = forceFullMolit
             )
         }
-        val officialPrices = fetchReference("공시가격") { fetchOfficialPrices(complexNo, overview, referer) }
+        val officialPrices = fetchReference("공시가격") { fetchOfficialPrices(complexNo, overview) }
 
         ComplexRemoteBundle(
             overview = overview,
@@ -105,7 +89,7 @@ class NaverLandRemoteDataSource(
 
     /**
      * 부가 정보 수집 결과: 읽어낸 항목과, 응답에서 아무것도 못 읽었을 때 보여줄 응답 구조.
-     * note 는 수집 범위에 대해 덧붙일 말(예: 일부 동만 수집)입니다.
+     * note 는 수집 범위에 대해 덧붙일 말(예: 국토부 등기 확인 건수, 평형별 공시가격 범위)입니다.
      */
     private class Fetched<T>(val items: List<T>, val responseShape: String, val note: String = "")
 
@@ -134,81 +118,15 @@ class NaverLandRemoteDataSource(
         }
     }
 
-    /** 부가 정보 수집: 실패하면 null 을 돌려 기존 저장 데이터를 유지하게 합니다. */
-    private suspend fun <T> optional(block: suspend () -> T): T? {
-        return try {
-            block()
-        } catch (_: NaverFetchException) {
-            null
+    private suspend fun fetchOverview(complexNo: String): RemoteComplexOverview {
+        val complexJson = getFinJson("/front-api/v1/complex?complexNumber=$complexNo")
+        delay(OVERVIEW_STEP_DELAY_MS)
+        val pyeongJson = try {
+            getFinJson("/front-api/v1/complex/pyeongList?complexNumber=$complexNo")
+        } catch (e: NaverFetchException) {
+            if (e.reason == FetchFailureReason.NOT_FOUND) null else throw e
         }
-    }
-
-    private suspend fun fetchOverview(complexNo: String, referer: String): RemoteComplexOverview {
-        val json = getJson(
-            url = "$BASE_URL/api/complexes/overview/$complexNo?complexNo=$complexNo",
-            referer = referer,
-            complexNoForSession = complexNo
-        )
-        var overview = NaverLandResponseParser.parseOverview(complexNo, json)
-
-        // 개요 응답에 주소·법정동코드(cortarNo)·지번(detailAddress) 중 하나라도 비어 있으면 상세 API에서 보강
-        if (overview.cortarAddress.isBlank() || overview.cortarNo.isBlank() || overview.detailAddress.isBlank()) {
-            val meta = optional {
-                NaverLandResponseParser.parseComplexDetailMeta(
-                    getJson(
-                        url = "$BASE_URL/api/complexes/$complexNo?sameAddressGroup=false",
-                        referer = referer,
-                        complexNoForSession = complexNo
-                    )
-                )
-            }
-            if (meta != null) {
-                overview = overview.copy(
-                    cortarAddress = overview.cortarAddress.ifBlank { meta.cortarAddress },
-                    cortarNo = overview.cortarNo.ifBlank { meta.cortarNo },
-                    detailAddress = overview.detailAddress.ifBlank { meta.detailAddress },
-                    roadAddress = overview.roadAddress.ifBlank { meta.roadAddress }
-                )
-            }
-        }
-
-        // 상세 API에도 cortarNo 가 없으면서 내장 법정동 사전으로도 풀리지 않는 신설·개편 행정구역은
-        // 네이버 지역 트리(/api/regions/list)에서 실시간 10자리 법정동코드를 찾아 보강합니다.
-        if (overview.cortarNo.isBlank() &&
-            overview.cortarAddress.isNotBlank() &&
-            com.naverland.tracker.util.KoreanLawdCodeResolver.resolve("", overview.cortarAddress) == null
-        ) {
-            val resolvedCode = optional { resolveCortarNoFromRegions(overview.cortarAddress, referer, complexNo) }
-            if (!resolvedCode.isNullOrBlank()) {
-                overview = overview.copy(cortarNo = resolvedCode)
-            }
-        }
-        return overview
-    }
-
-    private suspend fun resolveCortarNoFromRegions(
-        address: String,
-        referer: String,
-        complexNo: String
-    ): String? {
-        val tokens = address.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
-        if (tokens.size < 2) return null
-
-        var currentCode = "0000000000"
-        var lastMatched = ""
-        for (token in tokens.take(4)) {
-            if (token.any { it.isDigit() } && !token.endsWith("동") && !token.endsWith("가")) break
-            val regions = NaverLandResponseParser.parseRegionList(
-                getJson("$BASE_URL/api/regions/list?cortarNo=$currentCode", referer, complexNo)
-            )
-            val hit = regions.firstOrNull { reg ->
-                reg.cortarName == token ||
-                    (token.length >= 2 && reg.cortarName.startsWith(token.take(2)))
-            } ?: break
-            currentCode = hit.cortarNo
-            lastMatched = hit.cortarNo
-        }
-        return lastMatched.takeIf { it.length >= 5 }
+        return NaverLandResponseParser.parseFinOverview(complexNo, complexJson, pyeongJson)
     }
 
     /**
@@ -217,11 +135,12 @@ class NaverLandRemoteDataSource(
      */
     private suspend fun fetchAllArticles(
         complexNo: String,
-        overview: RemoteComplexOverview,
-        referer: String
+        overview: RemoteComplexOverview
     ): List<RemoteArticleItem> {
         val articles = mutableListOf<RemoteArticleItem>()
         val seenArticleNos = HashSet<String>()
+        var seed = ""
+        var lastInfo = JSONArray()
         var page = 1
         var hasMore = true
 
@@ -232,23 +151,37 @@ class NaverLandRemoteDataSource(
                     "${articles.size}건 초과"
                 )
             }
-            // sameAddressGroup=false: 중개사별 개별 광고를 모두 받고, 세대 단위 묶음은 앱에서 처리
-            val url = "$BASE_URL/api/articles/complex/$complexNo" +
-                "?realEstateType=APT%3APRE%3AABYG%3AJGC&tradeType=" +
-                "&tag=%3A%3A%3A%3A%3A%3A%3A%3A&rentPriceMin=0&rentPriceMax=900000000" +
-                "&priceMin=0&priceMax=900000000&areaMin=0&areaMax=900000000" +
-                "&oldBuildYears&recentlyBuildYears&minHouseHoldCount&maxHouseHoldCount" +
-                "&showArticle=false&sameAddressGroup=false&minMaintenanceCost&maxMaintenanceCost" +
-                "&priceType=RETAIL&directions=&page=$page&complexNo=$complexNo" +
-                "&buildingNos=&areaNos=&type=list&order=rank"
 
-            val parsed = NaverLandResponseParser.parseArticlePage(
-                getJson(url, referer, complexNo),
-                overview
-            )
+            val payload = JSONObject().apply {
+                put("size", ARTICLE_PAGE_SIZE)
+                put("complexNumber", complexNo)
+                put("tradeTypes", JSONArray())
+                put("pyeongTypes", JSONArray())
+                put("dongNumbers", JSONArray())
+                put("userChannelType", "PC")
+                put("articleSortType", "RANKING_DESC")
+                put("lastInfo", lastInfo)
+                if (seed.isNotBlank()) {
+                    put("seed", seed)
+                }
+            }
+
+            val json = postFinJson("/front-api/v1/complex/article/list", payload.toString())
+            val parsed = NaverLandResponseParser.parseFinArticlePage(json, overview)
             parsed.articles.forEach { if (seenArticleNos.add(it.articleNo)) articles.add(it) }
 
-            hasMore = parsed.hasMore && parsed.articles.isNotEmpty()
+            if (parsed.seed.isNotBlank()) {
+                seed = parsed.seed
+            }
+            val nextLastInfo = parsed.lastInfo
+            val cursorAdvanced = nextLastInfo != null &&
+                nextLastInfo.length() > 0 &&
+                nextLastInfo.toString() != lastInfo.toString()
+            if (nextLastInfo != null) {
+                lastInfo = nextLastInfo
+            }
+
+            hasMore = parsed.hasNextPage && cursorAdvanced
             page++
             if (hasMore) delay(ARTICLE_PAGE_DELAY_MS)
         }
@@ -262,9 +195,8 @@ class NaverLandRemoteDataSource(
     suspend fun fetchOverviewAndArticles(
         complexNo: String
     ): Pair<RemoteComplexOverview, List<RemoteArticleItem>> = withContext(Dispatchers.IO) {
-        val referer = "$BASE_URL/complexes/$complexNo"
-        val overview = fetchOverview(complexNo, referer)
-        val articles = fetchAllArticles(complexNo, overview, referer)
+        val overview = fetchOverview(complexNo)
+        val articles = fetchAllArticles(complexNo, overview)
         overview to articles
     }
 
@@ -277,19 +209,17 @@ class NaverLandRemoteDataSource(
         tradeTypes: List<Pair<String, String>> = listOf("A1" to "매매", "B1" to "전세")
     ): List<RemoteRealTransactionItem> = withContext(Dispatchers.IO) {
         if (pyeongs.isEmpty() || tradeTypes.isEmpty()) return@withContext emptyList()
-        val referer = "$BASE_URL/complexes/$complexNo"
-        fetchRealTransactionsInternal(complexNo, pyeongs, tradeTypes, referer).items
+        fetchRealTransactionsInternal(complexNo, pyeongs, tradeTypes).items
     }
 
     private suspend fun fetchRealTransactions(
         complexNo: String,
         overview: RemoteComplexOverview,
-        referer: String,
         existingRealTransactions: List<com.naverland.tracker.data.local.entity.RealTransactionEntity> = emptyList(),
         forceFullMolit: Boolean = false
     ): Fetched<RemoteRealTransactionItem> {
         val tradeTypes = listOf("A1" to "매매", "B1" to "전세", "B2" to "월세")
-        val naverFetched = fetchRealTransactionsInternal(complexNo, overview.pyeongList, tradeTypes, referer)
+        val naverFetched = fetchRealTransactionsInternal(complexNo, overview.pyeongList, tradeTypes)
         if (naverFetched.items.isEmpty()) return naverFetched
 
         if (!molitDataSource.hasApiKey()) {
@@ -320,7 +250,7 @@ class NaverLandRemoteDataSource(
             )
         }
 
-        val todayYm = java.time.YearMonth.now(java.time.ZoneId.of("Asia/Seoul"))
+        val todayYm = YearMonth.now(SEOUL_ZONE)
         val targetMonths = MolitTransactionEnricher.selectTargetMonths(
             naverTransactions = naverFetched.items,
             existingDbTransactions = existingRealTransactions,
@@ -381,36 +311,45 @@ class NaverLandRemoteDataSource(
     private suspend fun fetchRealTransactionsInternal(
         complexNo: String,
         pyeongs: List<ComplexPyeongInfo>,
-        tradeTypes: List<Pair<String, String>>,
-        referer: String
+        tradeTypes: List<Pair<String, String>>
     ): Fetched<RemoteRealTransactionItem> {
         val result = LinkedHashSet<RemoteRealTransactionItem>()
         var firstShape: String? = null
+        val cutoffDate = LocalDate.now(SEOUL_ZONE).minusYears(REAL_PRICE_LOOKBACK_YEARS)
 
         for (pyeong in pyeongs) {
             for ((tradeCode, tradeName) in tradeTypes) {
-                // 실거래 내역은 /prices/real 입니다. (/prices 는 시세 그래프용이라 실거래 목록이 없음)
-                // 한 번에 일부 행만 내려오므로 addedRowCount 로 이어서 받습니다.
-                var addedRowCount = 0
                 var page = 0
-                var hasMore: Boolean
-                do {
-                    val url = "$BASE_URL/api/complexes/$complexNo/prices/real" +
-                        "?complexNo=$complexNo&tradeType=$tradeCode&year=5&priceChartChange=false" +
-                        "&areaNo=${pyeong.areaNo}&addedRowCount=$addedRowCount&type=table"
-                    val json = getJson(url, referer, complexNo)
+                var hasMore = true
+                while (hasMore && page < MAX_REAL_PRICE_PAGES) {
+                    val path = "/front-api/v1/complex/v2/pyeong/realPrice" +
+                        "?complexNumber=$complexNo&pyeongTypeNumber=${pyeong.areaNo}" +
+                        "&tradeType=$tradeCode&page=$page&size=$REAL_PRICE_PAGE_SIZE"
+                    val json = try {
+                        getFinJson(path)
+                    } catch (e: NaverFetchException) {
+                        // 특정 평형·거래유형(예: 월세 거래 없음)의 NOT_FOUND/NO_DATA 만 건너뜁니다.
+                        if (e.reason == FetchFailureReason.NOT_FOUND) break else throw e
+                    }
                     if (firstShape == null) firstShape = JsonShape.describe(json)
 
-                    val parsed = NaverLandResponseParser.parseRealTransactions(json, pyeong, tradeCode, tradeName)
-                    result.addAll(parsed)
+                    val parsed = NaverLandResponseParser.parseFinRealTransactions(json, pyeong, tradeCode, tradeName)
+                    var reachedBeforeCutoff = false
+                    for (item in parsed.items) {
+                        val txDate = runCatching {
+                            LocalDate.of(item.tradeYear, item.tradeMonth, item.tradeDate)
+                        }.getOrNull()
+                        if (txDate != null && txDate.isBefore(cutoffDate)) {
+                            reachedBeforeCutoff = true
+                            continue
+                        }
+                        result.add(item)
+                    }
 
-                    val nextAdded = json.optInt("addedRowCount", 0)
-                    val total = json.optInt("totalRowCount", 0)
-                    hasMore = parsed.isNotEmpty() && nextAdded > addedRowCount && nextAdded < total
-                    addedRowCount = nextAdded
+                    hasMore = parsed.hasNextPage && parsed.items.isNotEmpty() && !reachedBeforeCutoff
                     page++
                     delay(REFERENCE_REQUEST_DELAY_MS)
-                } while (hasMore && page < MAX_REAL_PRICE_PAGES)
+                }
             }
         }
         return Fetched(result.toList(), firstShape ?: "평형 정보 없음")
@@ -418,201 +357,156 @@ class NaverLandRemoteDataSource(
 
     private suspend fun fetchOfficialPrices(
         complexNo: String,
-        overview: RemoteComplexOverview,
-        referer: String
+        overview: RemoteComplexOverview
     ): Fetched<RemoteOfficialPriceItem> {
-        val dongJson = getJson(
-            url = "$BASE_URL/api/complexes/$complexNo/buildings/list",
-            referer = referer,
-            complexNoForSession = complexNo
-        )
-        val dongs = NaverLandResponseParser.parseDongList(dongJson)
-
         val result = mutableListOf<RemoteOfficialPriceItem>()
         var firstShape: String? = null
-        var lastError: NaverFetchException? = null
+        var lastNotFound: NaverFetchException? = null
 
-        for (dong in dongs.take(MAX_OFFICIAL_PRICE_DONGS)) {
+        for (pyeong in overview.pyeongList) {
             try {
-                val json = getJson(
-                    url = "$BASE_URL/api/complexes/$complexNo/buildings/landprice?dongNo=${dong.dongNo}",
-                    referer = referer,
-                    complexNoForSession = complexNo
-                )
+                val path = "/front-api/v1/complex/declaredValue/pyeongType" +
+                    "?complexNumber=$complexNo&pyeongTypeNumber=${pyeong.areaNo}"
+                val json = getFinJson(path)
                 if (firstShape == null) firstShape = JsonShape.describe(json)
-                result.addAll(NaverLandResponseParser.parseOfficialPrices(json, dong.dongName, overview))
+                NaverLandResponseParser.parseFinDeclaredValue(json, pyeong)?.let { result.add(it) }
             } catch (e: NaverFetchException) {
-                // 특정 동(상가동 등)에 공시가격이 없어 나는 404 만 건너뜁니다.
-                // 그 밖의 오류(네트워크·인증·요청 제한)는 수집 전체를 실패로 돌립니다. 여기서 멈추고
-                // 그때까지 받은 동만 돌려주면, 일부 동만 든 결과가 기존의 온전한 데이터를 덮어쓰게 됩니다.
+                // 일부 평형에 공시가격이 없어 나는 NOT_FOUND/NO_DATA 만 건너뜁니다.
                 if (e.reason != FetchFailureReason.NOT_FOUND) throw e
-                lastError = e
+                lastNotFound = e
             }
             delay(REFERENCE_REQUEST_DELAY_MS)
         }
 
-        // 동호수별 공시가격이 비어 있으면 단지 상세(complexPyeongDetailList.landPriceMaxByPtp)에서 평형별 최고 공시가격을 보강합니다.
-        if (result.isEmpty()) {
-            val detailJson = optional {
-                getJson(
-                    url = "$BASE_URL/api/complexes/$complexNo?sameAddressGroup=false",
-                    referer = referer,
-                    complexNoForSession = complexNo
-                )
-            }
-            if (detailJson != null) {
-                result.addAll(NaverLandResponseParser.parseDetailOfficialPrices(detailJson, overview))
-                if (firstShape == null) firstShape = "(단지 상세) " + JsonShape.describe(detailJson)
-            }
+        if (result.isEmpty() && lastNotFound != null && firstShape == null) {
+            throw lastNotFound
         }
 
-        if (result.isEmpty() && lastError != null && firstShape == null) {
-            throw lastError
-        }
-
-        val shapeReport = when {
-            dongs.isEmpty() -> "(동 목록) " + JsonShape.describe(dongJson)
-            firstShape != null -> "(동별 공시가격) $firstShape"
-            else -> "(동 목록) " + JsonShape.describe(dongJson)
-        }
-        // 동이 많은 단지는 요청 수를 줄이려고 앞쪽 동만 받습니다. 전부가 아님을 결과에 밝혀 둡니다.
-        val note = if (dongs.size > MAX_OFFICIAL_PRICE_DONGS) {
-            "${dongs.size}개 동 중 ${MAX_OFFICIAL_PRICE_DONGS}개 동"
+        val shapeReport = if (firstShape != null) {
+            "(평형별 공시가격) $firstShape"
         } else {
-            ""
+            "평형 정보 없음"
         }
+        val note = if (result.isNotEmpty()) "평형별 공시가격 범위" else ""
         return Fetched(result, shapeReport, note)
     }
 
     // ---------------------------------------------------------------------------------------
-    // HTTP
+    // fin.land WebView fetch()
     // ---------------------------------------------------------------------------------------
 
-    private sealed interface HttpOutcome {
-        data class Ok(val body: String) : HttpOutcome
-        data class Status(val code: Int) : HttpOutcome
-        data class Io(val error: IOException) : HttpOutcome
-    }
+    private suspend fun getFinJson(pathAndQuery: String): JSONObject =
+        requestFinJson(method = "GET", pathAndQuery = pathAndQuery, jsonBody = null)
+
+    private suspend fun postFinJson(pathAndQuery: String, jsonBody: String): JSONObject =
+        requestFinJson(method = "POST", pathAndQuery = pathAndQuery, jsonBody = jsonBody)
 
     /**
-     * GET 후 JSON 으로 반환합니다.
-     * - 인증 거부(401/403)이면 WebView 세션을 1회 갱신해 재시도합니다.
-     * - 네이버는 토큰이 없거나 만료된 요청에도 429 를 돌려주므로(2026-11 실제 응답으로 확인),
-     *   429 는 "토큰이 없거나 오래된 경우"에만 세션 갱신 후 1회 재시도합니다.
-     *   방금 받은 토큰으로도 429 이면 실제 요청 제한으로 보고 즉시 실패시킵니다.
-     * - 네트워크 오류는 재시도하지 않습니다(오프라인에서 요청마다 세션 갱신을 기다리지 않기 위함).
+     * `fin.land.naver.com` 오리진 WebView 안에서 GET/POST JSON 요청을 실행합니다.
+     *
+     * - 인증 거부(401/403) 또는 오래된 세션의 429 인 경우에만 WebView 세션을 1회 새로 워밍해 재시도합니다.
+     * - 방금 워밍한 세션에서도 429(TOO_MANY_REQUESTS)가 내려오면 실제 요청 제한으로 보고 즉시 실패시킵니다.
+     * - 네트워크 오류는 재시도하지 않습니다.
      */
-    private suspend fun getJson(
-        url: String,
-        referer: String,
-        complexNoForSession: String?
+    private suspend fun requestFinJson(
+        method: String,
+        pathAndQuery: String,
+        jsonBody: String?
     ): JSONObject {
-        var outcome = executeRawGet(
-            url = url,
-            referer = referer,
-            bearerToken = syncPreferences.cachedBearerToken,
-            cookieHeader = syncPreferences.cachedCookieHeader
+        var outcome = sessionBridge.fetchInBrowser(
+            method = method,
+            pathAndQuery = pathAndQuery,
+            jsonBody = jsonBody,
+            forceRewarm = false
         )
 
-        val tokenAgeMs = System.currentTimeMillis() - syncPreferences.bearerTokenObtainedAt
-        val staleTokenRateLimited = outcome is HttpOutcome.Status && outcome.code == 429 &&
-            tokenAgeMs > FRESH_TOKEN_WINDOW_MS
-
-        if (outcome.isAuthRejected() || staleTokenRateLimited) {
-            val usedToken = syncPreferences.cachedBearerToken
-            val refreshed = sessionRefreshMutex.withLock {
-                // 다른 요청이 방금 갱신했다면 그 토큰을 그대로 사용
-                if (syncPreferences.cachedBearerToken.isNotBlank() &&
-                    syncPreferences.cachedBearerToken != usedToken
-                ) {
-                    NaverLandSessionBridge.SessionCredentials(
-                        bearerToken = syncPreferences.cachedBearerToken,
-                        cookieHeader = syncPreferences.cachedCookieHeader
-                    )
-                } else {
-                    sessionBridge.refreshSessionCredentials(complexNoForSession)
-                }
-            } ?: throw NaverFetchException(FetchFailureReason.AUTH, "세션 갱신 실패")
-
-            outcome = executeRawGet(
-                url = url,
-                referer = referer,
-                bearerToken = refreshed.bearerToken,
-                cookieHeader = refreshed.cookieHeader
+        if (shouldRewarmAndRetry(outcome)) {
+            delay(REWARM_RETRY_DELAY_MS)
+            outcome = sessionBridge.fetchInBrowser(
+                method = method,
+                pathAndQuery = pathAndQuery,
+                jsonBody = jsonBody,
+                forceRewarm = true
             )
         }
 
-        return when (outcome) {
-            is HttpOutcome.Io -> throw NaverFetchException(
-                FetchFailureReason.NETWORK, cause = outcome.error
+        if (outcome.isNetworkError) {
+            throw NaverFetchException(
+                FetchFailureReason.NETWORK,
+                outcome.errorMessage.ifBlank { "연결 실패" }
             )
-            is HttpOutcome.Status -> throw NaverFetchException(
-                when (outcome.code) {
-                    401, 403 -> FetchFailureReason.AUTH
-                    404 -> FetchFailureReason.NOT_FOUND
-                    429 -> FetchFailureReason.RATE_LIMITED
-                    else -> FetchFailureReason.INVALID_RESPONSE
-                },
-                "HTTP ${outcome.code}"
-            )
-            is HttpOutcome.Ok -> {
-                if (outcome.isAuthRejected()) throw NaverFetchException(FetchFailureReason.AUTH)
-                try {
-                    JSONObject(outcome.body)
-                } catch (e: JSONException) {
-                    throw NaverFetchException(FetchFailureReason.INVALID_RESPONSE, "JSON 아님", e)
-                }
+        }
+
+        if (outcome.statusCode !in 200..299) {
+            val detailCode = extractFinDetailCode(outcome.body)
+            val reason = when {
+                outcome.statusCode == 401 || outcome.statusCode == 403 -> FetchFailureReason.AUTH
+                outcome.statusCode == 404 -> FetchFailureReason.NOT_FOUND
+                outcome.statusCode == 429 || detailCode.contains("TOO_MANY", ignoreCase = true) ->
+                    FetchFailureReason.RATE_LIMITED
+                detailCode.contains("NOT_FOUND", ignoreCase = true) ||
+                    detailCode.contains("NO_DATA", ignoreCase = true) -> FetchFailureReason.NOT_FOUND
+                else -> FetchFailureReason.INVALID_RESPONSE
+            }
+            val detail = if (detailCode.isNotBlank()) {
+                "HTTP ${outcome.statusCode} · $detailCode"
+            } else {
+                "HTTP ${outcome.statusCode}"
+            }
+            throw NaverFetchException(reason, detail)
+        }
+
+        val json = try {
+            JSONObject(outcome.body)
+        } catch (e: JSONException) {
+            throw NaverFetchException(FetchFailureReason.INVALID_RESPONSE, "JSON 아님", e)
+        }
+
+        NaverLandResponseParser.checkFinEnvelope(json)
+        return json
+    }
+
+    private fun shouldRewarmAndRetry(outcome: NaverLandSessionBridge.FetchOutcome): Boolean {
+        if (outcome.isNetworkError) return false
+        if (outcome.statusCode == 401 || outcome.statusCode == 403) return true
+        if (outcome.statusCode == 429 && !sessionBridge.isSessionFresh()) return true
+        if (outcome.statusCode in 200..299 && outcome.body.length < 500) {
+            val detailCode = extractFinDetailCode(outcome.body)
+            if (detailCode.contains("UNAUTHORIZED", ignoreCase = true) ||
+                detailCode.contains("FORBIDDEN", ignoreCase = true)
+            ) {
+                return true
+            }
+            if (detailCode.contains("TOO_MANY", ignoreCase = true) && !sessionBridge.isSessionFresh()) {
+                return true
             }
         }
+        return false
     }
 
-    private fun HttpOutcome.isAuthRejected(): Boolean = when (this) {
-        is HttpOutcome.Status -> code == 401 || code == 403
-        // 200 으로 내려오는 짧은 인증 오류 본문 (매물 설명 등 긴 본문의 우연한 일치는 제외)
-        is HttpOutcome.Ok -> body.length < 300 && body.contains("unauthorized", ignoreCase = true)
-        is HttpOutcome.Io -> false
-    }
-
-    private fun executeRawGet(
-        url: String,
-        referer: String,
-        bearerToken: String,
-        cookieHeader: String
-    ): HttpOutcome {
-        val builder = Request.Builder()
-            .url(url)
-            .get()
-            .header("User-Agent", NaverLandSessionBridge.DEFAULT_USER_AGENT)
-            .header("Referer", referer)
-            .header("Accept", "application/json, text/plain, */*")
-            .header("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7")
-
-        if (bearerToken.isNotBlank()) builder.header("authorization", bearerToken)
-        if (cookieHeader.isNotBlank()) builder.header("Cookie", cookieHeader)
-
+    private fun extractFinDetailCode(body: String): String {
+        if (body.isBlank() || !body.trimStart().startsWith("{")) return ""
         return try {
-            okHttpClient.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) {
-                    HttpOutcome.Status(response.code)
-                } else {
-                    HttpOutcome.Ok(response.body?.string().orEmpty())
-                }
-            }
-        } catch (e: IOException) {
-            HttpOutcome.Io(e)
+            val obj = JSONObject(body)
+            if (obj.isNull("detailCode")) "" else obj.optString("detailCode", "").trim()
+        } catch (_: Exception) {
+            ""
         }
     }
 
     companion object {
-        private const val BASE_URL = "https://new.land.naver.com"
-        // 이 시간 안에 발급받은 토큰으로 429 를 받으면 토큰 문제가 아니라 실제 요청 제한으로 판단
-        private const val FRESH_TOKEN_WINDOW_MS = 5L * 60 * 1000
+        private val SEOUL_ZONE: ZoneId = ZoneId.of("Asia/Seoul")
 
-        // 페이지당 약 20건 → 최대 약 2,000건. 넘으면 "일부만 수집"으로 저장하지 않고 실패 처리합니다.
+        // fin.land article/list 는 1회 최대 30개 대표 묶음 제한
+        private const val ARTICLE_PAGE_SIZE = 30
         private const val MAX_ARTICLE_PAGES = 100
-        private const val ARTICLE_PAGE_DELAY_MS = 250L
-        private const val REFERENCE_REQUEST_DELAY_MS = 150L
-        private const val MAX_OFFICIAL_PRICE_DONGS = 40
-        private const val MAX_REAL_PRICE_PAGES = 6
+        private const val OVERVIEW_STEP_DELAY_MS = 150L
+        private const val ARTICLE_PAGE_DELAY_MS = 400L
+        private const val REFERENCE_REQUEST_DELAY_MS = 250L
+        private const val REWARM_RETRY_DELAY_MS = 1_500L
+
+        private const val REAL_PRICE_PAGE_SIZE = 100
+        private const val REAL_PRICE_LOOKBACK_YEARS = 5L
+        private const val MAX_REAL_PRICE_PAGES = 10
     }
 }

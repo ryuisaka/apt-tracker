@@ -489,7 +489,7 @@ class ComplexRepository(
                 syncedAt = startedAt
             )
         }
-        val officialPriceEntities = bundle.officialPrices?.takeIf { it.isNotEmpty() }?.map { op ->
+        val fetchedOfficialPrices = bundle.officialPrices?.takeIf { it.isNotEmpty() }?.map { op ->
             OfficialPriceEntity(
                 complexNo = complexNo,
                 baseYear = op.baseYear,
@@ -505,6 +505,30 @@ class ComplexRepository(
                 yoyChangeRate = op.yoyChangeRate,
                 syncedAt = startedAt
             )
+        }
+        // fin.land 는 평형별 범위 공시가격만 제공하므로, 기존 DB에 동일 연도 이상의 동·호수별 공시가격이
+        // 이미 저장되어 있다면 호수 역추적 기능을 유지하기 위해 기존 세대별 공시가격을 덮어쓰지 않습니다.
+        val officialPriceEntities = if (fetchedOfficialPrices != null) {
+            val isSummaryOnly = fetchedOfficialPrices.none {
+                it.hoName.endsWith("호") && !com.naverland.tracker.util.DetailFilterMatcher.isComplexWideLabel(it.dongName)
+            }
+            if (isSummaryOnly) {
+                val existingOfficialPrices = complexDao.getOfficialPrices(complexNo)
+                val existingHasPerUnit = existingOfficialPrices.any {
+                    it.hoName.endsWith("호") && !com.naverland.tracker.util.DetailFilterMatcher.isComplexWideLabel(it.dongName)
+                }
+                val existingMaxYear = existingOfficialPrices.maxOfOrNull { it.baseYear } ?: 0
+                val fetchedMaxYear = fetchedOfficialPrices.maxOfOrNull { it.baseYear } ?: 0
+                if (existingHasPerUnit && existingMaxYear >= fetchedMaxYear) {
+                    null
+                } else {
+                    fetchedOfficialPrices
+                }
+            } else {
+                fetchedOfficialPrices
+            }
+        } else {
+            null
         }
         val referenceFetched = bundle.realTransactions != null || bundle.officialPrices != null
 

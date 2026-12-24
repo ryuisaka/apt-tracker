@@ -75,9 +75,14 @@ class MolitAptTradeRemoteDataSource(
             val bodyText = try {
                 okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
+                        val hint = if (response.code == 403) {
+                            "국토부 API HTTP 403 (상세 자료 API 활용신청·승인 확인)"
+                        } else {
+                            "국토부 API HTTP ${response.code}"
+                        }
                         throw MolitAptTradeParser.MolitApiException(
                             "HTTP_${response.code}",
-                            "국토부 API HTTP ${response.code}"
+                            hint
                         )
                     }
                     response.body?.string().orEmpty()
