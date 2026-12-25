@@ -404,9 +404,11 @@ class NaverLandRemoteDataSource(
     /**
      * `fin.land.naver.com` 오리진 WebView 안에서 GET/POST JSON 요청을 실행합니다.
      *
+     * - 백그라운드 WebView 의 일시적 소켓 끊김(`Failed to fetch`)·렌더러 재시작·시간 초과는
+     *   기기가 온라인일 때 같은 세션 1회 재시도 → WebView 재워밍 후 1회 복구 시도합니다.
+     * - 기기가 실제 오프라인이면 즉시 [FetchFailureReason.NETWORK] 로 실패합니다.
      * - 인증 거부(401/403) 또는 오래된 세션의 429 인 경우에만 WebView 세션을 1회 새로 워밍해 재시도합니다.
      * - 방금 워밍한 세션에서도 429(TOO_MANY_REQUESTS)가 내려오면 실제 요청 제한으로 보고 즉시 실패시킵니다.
-     * - 네트워크 오류는 재시도하지 않습니다.
      */
     private suspend fun requestFinJson(
         method: String,
@@ -419,6 +421,27 @@ class NaverLandRemoteDataSource(
             jsonBody = jsonBody,
             forceRewarm = false
         )
+
+        if (outcome.isNetworkError && sessionBridge.hasActiveNetwork()) {
+            // 1차: 일시적 HTTP/2 스트림 리셋·백그라운드 소켓 흔들림 복구 (같은 세션 유지)
+            delay(TRANSIENT_NETWORK_RETRY_DELAY_MS)
+            outcome = sessionBridge.fetchInBrowser(
+                method = method,
+                pathAndQuery = pathAndQuery,
+                jsonBody = jsonBody,
+                forceRewarm = false
+            )
+            // 2차: 여전히 실패하고 기기가 온라인이면 WebView 세션을 새로 워밍해 복구
+            if (outcome.isNetworkError && sessionBridge.hasActiveNetwork()) {
+                delay(REWARM_RETRY_DELAY_MS)
+                outcome = sessionBridge.fetchInBrowser(
+                    method = method,
+                    pathAndQuery = pathAndQuery,
+                    jsonBody = jsonBody,
+                    forceRewarm = true
+                )
+            }
+        }
 
         if (shouldRewarmAndRetry(outcome)) {
             delay(REWARM_RETRY_DELAY_MS)
@@ -501,8 +524,9 @@ class NaverLandRemoteDataSource(
         private const val ARTICLE_PAGE_SIZE = 30
         private const val MAX_ARTICLE_PAGES = 100
         private const val OVERVIEW_STEP_DELAY_MS = 150L
-        private const val ARTICLE_PAGE_DELAY_MS = 400L
+        private const val ARTICLE_PAGE_DELAY_MS = 500L
         private const val REFERENCE_REQUEST_DELAY_MS = 250L
+        private const val TRANSIENT_NETWORK_RETRY_DELAY_MS = 1_200L
         private const val REWARM_RETRY_DELAY_MS = 1_500L
 
         private const val REAL_PRICE_PAGE_SIZE = 100

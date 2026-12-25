@@ -2,8 +2,12 @@ package com.naverland.tracker.data.remote
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -59,6 +63,22 @@ class NaverLandSessionBridge(
     private var idleCleanupJob: Job? = null
 
     /**
+     * 기기에 활성 인터넷 연결이 있는지 확인합니다.
+     * 진짜 오프라인일 때 불필요한 WebView 재워밍·재시도를 막기 위한 빠른 판별 용도입니다.
+     */
+    fun hasActiveNetwork(): Boolean {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /**
      * `fin.land.naver.com` 오리진 안에서 `fetch()` 로 GET/POST 요청을 수행합니다.
      *
      * @param method `"GET"` 또는 `"POST"`
@@ -99,9 +119,13 @@ class NaverLandSessionBridge(
 
         return try {
             withContext(Dispatchers.Main) {
+                val currentUrl = runCatching { targetWebView.url.orEmpty() }.getOrDefault("")
                 if (webView !== targetWebView) {
                     deferred.complete(FetchOutcome(-1, "", "세션이 재시작되었습니다"))
+                } else if (currentUrl.isNotBlank() && !currentUrl.startsWith(FIN_ORIGIN)) {
+                    deferred.complete(FetchOutcome(-1, "", "세션 페이지 이탈"))
                 } else {
+                    targetWebView.onResume()
                     targetWebView.evaluateJavascript(js, null)
                 }
             }
@@ -212,6 +236,30 @@ class NaverLandSessionBridge(
                         pageFinished.complete(Unit)
                     }
                 }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        if (webView === view) {
+                            webView = null
+                            warmedAtMillis = 0L
+                        }
+                        val pendingSnapshot = pendingFetches.entries.toList()
+                        pendingSnapshot.forEach { (id, def) ->
+                            pendingFetches.remove(id)?.complete(
+                                FetchOutcome(-1, "", "렌더러 재시작 필요")
+                            )
+                        }
+                        try {
+                            view?.destroy()
+                        } catch (_: Exception) {
+                        }
+                        return true
+                    }
+                    return false
+                }
             }
 
             wv.loadUrl(WARMUP_URL)
@@ -320,6 +368,7 @@ class NaverLandSessionBridge(
               var opts = {
                 method: $quotedMethod,
                 credentials: 'include',
+                cache: 'no-store',
                 headers: headers
               };
               if (bodyStr !== null) {

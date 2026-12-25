@@ -747,6 +747,7 @@ class ComplexRepository(
             var successCount = 0
             var totalListings = 0
             var requestedCount = 0
+            var consecutiveNetworkFailures = 0
             val failures = mutableListOf<String>()
             val alerts = mutableListOf<ComplexAlerts>()
 
@@ -766,6 +767,7 @@ class ComplexRepository(
                     val stored = syncSingleComplexLocked(complex.complexNo, TRIGGER_BATCH_CHILD)
                     val updated = stored.complex
                     successCount++
+                    consecutiveNetworkFailures = 0
                     totalListings += updated.dealCount + updated.leaseCount + updated.rentCount
 
                     val complexAlerts = ListingAlertEvaluator.evaluate(
@@ -781,9 +783,17 @@ class ComplexRepository(
                     throw e
                 } catch (e: Exception) {
                     failures.add("${complex.complexName}: ${e.message ?: "알 수 없는 오류"}")
-                    // 네트워크 단절·요청 제한이면 나머지 단지도 실패할 것이므로 더 요청하지 않습니다.
                     val reason = (e as? NaverFetchException)?.reason
-                    if (reason == FetchFailureReason.NETWORK || reason == FetchFailureReason.RATE_LIMITED) {
+                    if (reason == FetchFailureReason.NETWORK) {
+                        consecutiveNetworkFailures++
+                    } else {
+                        consecutiveNetworkFailures = 0
+                    }
+                    // 요청 제한(429)은 즉시 중단. 네트워크 오류는 첫 단지부터 실패(오프라인)하거나
+                    // 2개 단지 연속으로 실패한 경우에만 중단해, 단발성 연결 끊김이 남은 단지를 막지 않도록 합니다.
+                    val shouldAbortRemaining = reason == FetchFailureReason.RATE_LIMITED ||
+                        (reason == FetchFailureReason.NETWORK && (successCount == 0 || consecutiveNetworkFailures >= 2))
+                    if (shouldAbortRemaining) {
                         val skipped = complexes.size - index - 1
                         if (skipped > 0) failures.add("나머지 ${skipped}개 단지는 시도하지 않음")
                         break
